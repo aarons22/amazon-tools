@@ -31,6 +31,22 @@ function total(value: string | null) {
     : { amountMinor: null, currency: null };
 }
 
+const asinPattern = /^[A-Z0-9]{10}$/;
+
+function productAsin(href: string | null) {
+  const link = href ? URL.parse(href, amazonOrigin) : null;
+  const asin = link?.origin === amazonOrigin ? /^\/dp\/([^/]+)\/?$/.exec(link.pathname)?.[1] : undefined;
+  return asin && asinPattern.test(asin) ? asin : null;
+}
+
+function quantity(value: string | null) {
+  if (value === null) return 1;
+  if (!/^\d{1,3}$/.test(value)) throw new ReadError('unexpected_layout');
+  const parsed = Number(value);
+  if (parsed < 1) throw new ReadError('unexpected_layout');
+  return parsed;
+}
+
 function detailOrderId(links: string[]) {
   const ids = new Set<string>();
   for (const href of links) {
@@ -55,6 +71,14 @@ export async function parseUsOrderHistory(page: Page) {
       date: field('order placed'),
       total: field('total'),
       links: Array.from(card.querySelectorAll('a[href*="orderID="]'), element => element.getAttribute('href') ?? ''),
+      items: Array.from(card.querySelectorAll('.item-box'), item => {
+        const title = item.querySelector('.yohtmlc-product-title');
+        return {
+          title: title?.textContent?.replace(/\s+/g, ' ').trim() ?? null,
+          href: title?.querySelector('a[href]')?.getAttribute('href') ?? null,
+          quantity: item.querySelector('.product-image__qty')?.textContent?.trim() ?? null,
+        };
+      }),
     };
   }));
   if (!cards.length && !await page.locator('.no-orders-section').first().isVisible()) {
@@ -63,7 +87,11 @@ export async function parseUsOrderHistory(page: Page) {
   const orders = cards.map(card => {
     const orderId = card.orderId || detailOrderId(card.links);
     if (!orderId || !orderPattern.test(orderId) || !card.date) throw new ReadError('unexpected_layout');
-    return { orderId, purchaseDate: purchaseDate(card.date), ...total(card.total) };
+    const items = card.items.map(item => {
+      if (!item.title) throw new ReadError('unexpected_layout');
+      return { title: item.title, asin: productAsin(item.href), quantity: quantity(item.quantity) };
+    });
+    return { orderId, purchaseDate: purchaseDate(card.date), ...total(card.total), items };
   });
   return { orders, source: 'amazon_us_order_history', observedAt: new Date().toISOString() };
 }

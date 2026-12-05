@@ -17,7 +17,8 @@ export function withUsSession<T>(
   alias: string, signal: AbortSignal, run: (page: Page) => Promise<T>, readOnly = false,
 ) {
   return withChromeProfile(usRoot, alias, signal, {
-    headless: false,
+    // Sign-in needs a visible window; verified reads run without one.
+    headless: readOnly,
     javaScriptEnabled: !readOnly,
     acceptDownloads: false,
     userAgent: agent,
