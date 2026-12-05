@@ -88,8 +88,13 @@ ingress:
   - hostname: amazon-mcp.example.com
     path: ^/mcp$
     service: http://127.0.0.1:4318
+  - hostname: amazon-mcp.example.com
+    path: ^/(favicon\.ico|favicon\.svg|icon\.png|apple-touch-icon\.png)$
+    service: http://127.0.0.1:4318
   - service: http_status:404
 ```
+
+The second rule exposes only the connector icon, which clients like claude.ai show next to the tools.
 
 Start it with `cloudflared tunnel --config ~/.cloudflared/amazon-mcp.yml run`.
 

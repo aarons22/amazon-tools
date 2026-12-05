@@ -4,6 +4,7 @@
   "display_name": "Amazon Account",
   "version": "0.1.0",
   "description": "Read Amazon.com US order history from an enrolled Chrome profile on this Mac.",
+  "icon": "icon.png",
   "author": {
     "name": "Amazon Account MCP"
   },

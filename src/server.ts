@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { startHttp } from './http.ts';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -66,9 +67,14 @@ async function respond(work: () => Promise<Record<string, unknown>>) {
   }
 }
 
+const icon = 'data:image/png;base64,' + readFileSync(new URL('../assets/icon.png', import.meta.url)).toString('base64');
+
 function createServer(lifetime: AbortSignal, allowedAccounts?: ReadonlySet<string>) {
   const server = new McpServer(
-    { name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0' },
+    {
+      name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0',
+      icons: [{ src: icon, mimeType: 'image/png', sizes: ['256x256'] }],
+    },
     { instructions: instructions(allowedAccounts !== undefined) },
   );
   const allowed = (alias: string) => !allowedAccounts || allowedAccounts.has(alias);

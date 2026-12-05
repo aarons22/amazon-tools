@@ -6,6 +6,13 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
 const allowedOrigins = new Set(['https://claude.ai', 'https://claude.com']);
+const assets = new URL('../assets/', import.meta.url);
+const iconFiles: Record<string, [file: string, type: string]> = {
+  '/favicon.ico': ['favicon.ico', 'image/x-icon'],
+  '/favicon.svg': ['icon.svg', 'image/svg+xml'],
+  '/icon.png': ['icon.png', 'image/png'],
+  '/apple-touch-icon.png': ['icon.png', 'image/png'],
+};
 
 function failure(response: ServerResponse, status: number, message: string) {
   response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -20,7 +27,15 @@ export async function startHttp(root: string, createMcp: (signal: AbortSignal) =
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('invalid_token_file');
   const expected = Buffer.from('Bearer ' + token);
 
+  const icons = new Map(await Promise.all(Object.entries(iconFiles).map(async ([path, [file, type]]) =>
+    [path, { type, body: await readFile(new URL(file, assets)) }] as const)));
+
   const http = createServer(async (request, response) => {
+    const icon = request.method === 'GET' ? icons.get(request.url?.split('?')[0] ?? '') : undefined;
+    if (icon) {
+      response.writeHead(200, { 'Content-Type': icon.type, 'Cache-Control': 'public, max-age=86400' });
+      return response.end(icon.body);
+    }
     response.setHeader('Cache-Control', 'no-store');
     if (request.url !== '/mcp') return failure(response, 404, 'Not found');
     if (request.headers.origin && !allowedOrigins.has(request.headers.origin)) {
