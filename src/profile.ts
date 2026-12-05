@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import fsExt from 'fs-ext';
+import { tryLock } from 'fs-native-extensions';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 
 export const aliasPattern = /^[a-z][a-z0-9-]{0,39}$/;
@@ -25,15 +25,12 @@ export function settings() {
 async function unlockable(path: string) {
   const file = await open(path, 'a', 0o600);
   try {
-    await new Promise<void>((resolve, reject) => {
-      fsExt.flock(file.fd, 'exnb', error => error ? reject(error) : resolve());
-    });
-    return file;
+    if (tryLock(file.fd)) return file;
   } catch (error) {
     await file.close();
-    if (['EAGAIN', 'EWOULDBLOCK'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
     throw error;
   }
+  await file.close();
 }
 
 export function permitted(path: string, method: string, setup: boolean) {
