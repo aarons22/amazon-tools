@@ -73,6 +73,8 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
       return result.structuredContent as Record<string, unknown>;
     };
 
+    assert.match(client.getInstructions() ?? '', /npm run setup -- <alias>/);
+    assert.doesNotMatch(client.getInstructions() ?? '', /AMAZON_MCP_ACCOUNTS/);
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(),
       ['find_refunds', 'get_order', 'list_accounts', 'list_orders']);
     assert.deepEqual((await positive('list_accounts')).accounts, [
@@ -128,6 +130,7 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
     const expired = await call('get_order', { account: 'one', orderId: oldOrder });
     assert.equal(expired.isError, true);
     assert.match(JSON.stringify(expired), /sign_in_required/);
+    assert.match(JSON.stringify(expired), /same alias/);
     assert(!JSON.stringify(protocolResults).includes(privateMarker));
     assert(!diagnostics.join('').includes(privateMarker));
     assert(!requests.some(request => /\/(cancel|return\/start)/.test(request)));

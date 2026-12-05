@@ -51,4 +51,8 @@ Older payment history loads through one `POST` to Amazon's `get-transactions` en
 
 `AMAZON_MCP_MODE=us AMAZON_MCP_ACCOUNT=personal node src/server.ts --http` serves one account over Streamable HTTP at `http://127.0.0.1:4318/mcp`, for a tunnel such as Cloudflare Tunnel to expose. Requests need `Authorization: Bearer <key>`, where the key is 64 hex characters in `~/Library/Application Support/Amazon Account MCP/connector-token` with mode `600`. Create it with `(umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)`.
 
+To add another account, run setup with a new alias, for example `npm run setup:us -- work`. The server sends these steps to the client as MCP instructions, so Claude can explain them when asked.
+
+`node src/server.ts --http` serves claude.ai only the aliases listed in `AMAZON_MCP_ACCOUNTS`, comma-separated, such as `personal,work`. A single `AMAZON_MCP_ACCOUNT` still works. After enrolling a new account, add its alias to that variable and restart the server.
+
 Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before setup. If the tool reports `sign_in_required`, run setup for the same alias again.

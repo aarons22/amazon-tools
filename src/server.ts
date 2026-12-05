@@ -34,6 +34,24 @@ function continuation(scope: string, offset: number | null, year?: number, key?:
   return token;
 }
 
+const setupCommand = live ? 'npm run setup:us -- <alias>' : 'npm run setup -- <alias>';
+const hints: Record<string, string> = {
+  sign_in_required: `The Amazon session for this account expired. On the Mac running this server, run \`${setupCommand}\` with the same alias from the amazon-tools project directory and sign in in the Chrome window that opens.`,
+  unknown_account: 'This alias is not available here. Call list_accounts for the enrolled aliases, or enroll a new one as described in this server\'s instructions.',
+  account_not_enrolled: `Enroll this alias with \`${setupCommand}\` on the Mac running this server.`,
+  profile_busy: 'Another read or a setup window is using this account\'s Chrome profile. Try again once it finishes.',
+};
+
+function instructions(remote: boolean) {
+  return [
+    `Each Amazon account is enrolled under a short alias, such as "personal", on the Mac that runs this server. You cannot enroll accounts through these tools.`,
+    `To add an account: in a terminal on that Mac, in the amazon-tools project directory, run \`${setupCommand}\` with a new lowercase alias. A Chrome window opens; the person signs in to Amazon there, never in chat. Setup verifies Your Orders and closes Chrome.`,
+    ...remote ? [`This remote connector serves only the aliases listed in the AMAZON_MCP_ACCOUNTS environment variable (comma-separated) of its launch agent. After enrolling, add the alias there and restart the server (for a launchd agent, \`launchctl kickstart -k gui/$(id -u)/<label>\`).`] : [],
+    `To refresh an expired session (error sign_in_required), run the same setup command with the existing alias. Never ask for an Amazon password in chat.`,
+    `Call list_accounts afterward to confirm the account appears.`,
+  ].join('\n');
+}
+
 async function respond(work: () => Promise<Record<string, unknown>>) {
   try {
     const data = await work();
@@ -41,21 +59,27 @@ async function respond(work: () => Promise<Record<string, unknown>>) {
   } catch (error) {
     return {
       isError: true,
-      content: [{ type: 'text' as const, text: error instanceof ReadError ? error.message : 'read_failed' }],
+      content: [{ type: 'text' as const, text: error instanceof ReadError
+        ? error.message + (hints[error.message] ? ': ' + hints[error.message] : '')
+        : 'read_failed' }],
     };
   }
 }
 
-function createServer(lifetime: AbortSignal, allowedAccount?: string) {
-  const server = new McpServer({ name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0' });
+function createServer(lifetime: AbortSignal, allowedAccounts?: ReadonlySet<string>) {
+  const server = new McpServer(
+    { name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0' },
+    { instructions: instructions(allowedAccounts !== undefined) },
+  );
+  const allowed = (alias: string) => !allowedAccounts || allowedAccounts.has(alias);
   const operationSignal = (signal: AbortSignal) =>
     AbortSignal.any([signal, lifetime, AbortSignal.timeout(30_000)]);
 
   server.registerTool('list_accounts', {
-    description: 'List enrolled account aliases. Does not check session status.', annotations,
+    description: 'List enrolled account aliases. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
     inputSchema: z.strictObject({}),
   }, () => respond(async () => ({
-    accounts: (await listAccounts(live ? usRoot : undefined)).filter(alias => !allowedAccount || alias === allowedAccount).map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' })),
+    accounts: (await listAccounts(live ? usRoot : undefined)).filter(allowed).map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' })),
   })));
 
   server.registerTool('list_orders', {
@@ -64,7 +88,7 @@ function createServer(lifetime: AbortSignal, allowedAccount?: string) {
       : 'Read one page of orders by purchase date.', annotations,
     inputSchema: z.strictObject({ account, purchaseWindow: window, cursor }),
   }, (input, { signal }) => respond(async () => {
-    if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+    if (!allowed(input.account)) throw new ReadError('unknown_account');
     const scope = JSON.stringify(['orders', input.account, input.purchaseWindow.from, input.purchaseWindow.to]);
     const { offset, year } = position(input.cursor, scope);
     if (live) {
@@ -92,7 +116,7 @@ function createServer(lifetime: AbortSignal, allowedAccount?: string) {
       annotations,
       inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),
     }, (input, { signal }) => respond(async () => {
-      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      if (!allowed(input.account)) throw new ReadError('unknown_account');
       return withUsAccount(input.account, operationSignal(signal), page => usOrderDetail(page, input.orderId));
     }));
 
@@ -101,7 +125,7 @@ function createServer(lifetime: AbortSignal, allowedAccount?: string) {
       annotations,
       inputSchema: z.strictObject({ account, paymentWindow: window, cursor }),
     }, (input, { signal }) => respond(async () => {
-      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      if (!allowed(input.account)) throw new ReadError('unknown_account');
       const scope = JSON.stringify(['us-transactions', input.account, input.paymentWindow.from, input.paymentWindow.to]);
       const { key } = position(input.cursor, scope);
       if (input.cursor && !key) throw new ReadError('invalid_cursor');
@@ -121,7 +145,7 @@ function createServer(lifetime: AbortSignal, allowedAccount?: string) {
         account, refundWindow: window, amountMinor: z.number().int().positive().optional(), cursor,
       }),
     }, (input, { signal }) => respond(async () => {
-      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      if (!allowed(input.account)) throw new ReadError('unknown_account');
       const scope = JSON.stringify(['us-refunds', input.account, input.refundWindow.from, input.refundWindow.to, input.amountMinor]);
       const { key } = position(input.cursor, scope);
       if (input.cursor && !key) throw new ReadError('invalid_cursor');
@@ -167,9 +191,13 @@ try {
   if (!live && mode !== 'fixture') throw new ReadError('invalid_mode');
   if (!live) settings();
   if (process.argv[2] === '--http') {
-    const alias = process.env.AMAZON_MCP_ACCOUNT;
-    if (!live || !alias || !aliasPattern.test(alias)) throw new ReadError('invalid_remote_account');
-    await startHttp(usRoot, signal => createServer(signal, alias));
+    const aliases = (process.env.AMAZON_MCP_ACCOUNTS ?? process.env.AMAZON_MCP_ACCOUNT ?? '')
+      .split(',').map(alias => alias.trim()).filter(Boolean);
+    if (!live || !aliases.length || !aliases.every(alias => aliasPattern.test(alias))) {
+      throw new ReadError('invalid_remote_account');
+    }
+    const allowedAccounts = new Set(aliases);
+    await startHttp(usRoot, signal => createServer(signal, allowedAccounts));
   } else {
     const lifetime = new AbortController();
     const server = createServer(lifetime.signal);
