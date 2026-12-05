@@ -1,0 +1,27 @@
+{
+  "name": "amazon-account-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "setup": "node src/setup.ts",
+    "fixture": "node test/fixture.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "fs-ext": "2.1.1",
+    "playwright": "1.65.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/fs-ext": "2.0.3",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  }
+}

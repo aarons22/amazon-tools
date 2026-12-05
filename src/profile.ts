@@ -1,0 +1,173 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import fsExt from 'fs-ext';
+import { chromium, type BrowserContext, type Page } from 'playwright';
+
+export const aliasPattern = /^[a-z][a-z0-9-]{0,39}$/;
+export const orderPattern = /^\d{3}-\d{7}-\d{7}$/;
+
+type Account = { identity: string };
+export class ReadError extends Error {}
+
+export function settings() {
+  const origin = new URL(process.env.AMAZON_FIXTURE_ORIGIN ?? 'http://127.0.0.1:4317');
+  if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.href !== origin.origin + '/') {
+    throw new ReadError('invalid_fixture_origin');
+  }
+  return {
+    origin: origin.origin,
+    root: process.env.AMAZON_FIXTURE_HOME ?? join(homedir(), 'Library', 'Application Support', 'Amazon MCP Fixtures'),
+  };
+}
+
+async function unlockable(path: string) {
+  const file = await open(path, 'a', 0o600);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      fsExt.flock(file.fd, 'exnb', error => error ? reject(error) : resolve());
+    });
+    return file;
+  } catch (error) {
+    await file.close();
+    if (['EAGAIN', 'EWOULDBLOCK'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw error;
+  }
+}
+
+export function permitted(path: string, method: string, setup: boolean) {
+  if (path === '/login') return method === 'GET' || (setup && method === 'POST');
+  if (method !== 'GET') return false;
+  return path === '/identity' || path === '/orders' || path === '/blocked' ||
+    (path.startsWith('/orders/') && orderPattern.test(path.slice(8)));
+}
+
+export async function withProfile<T>(
+  alias: string, setup: boolean, signal: AbortSignal, run: (page: Page) => Promise<T>, headless = !setup,
+) {
+  if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
+  const { root, origin } = settings();
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const owner = await unlockable(join(root, alias + '.lock'));
+  if (!owner) throw new ReadError('profile_busy');
+  let slot;
+  let context: BrowserContext | undefined;
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= context?.close() ?? Promise.resolve();
+  const abort = () => void close().catch(() => {});
+  try {
+    for (const index of [0, 1]) {
+      slot = await unlockable(join(root, 'browser-' + index + '.slot'));
+      if (slot) break;
+    }
+    if (!slot) throw new ReadError('browser_capacity');
+    signal.throwIfAborted();
+    const directory = join(root, alias);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    context = await chromium.launchPersistentContext(directory, {
+      channel: 'chrome', headless, timeout: 15_000, serviceWorkers: 'block',
+      userAgent: 'Agent/AmazonAccountMCP',
+    });
+    context.setDefaultTimeout(5_000);
+    context.setDefaultNavigationTimeout(5_000);
+    signal.addEventListener('abort', abort, { once: true });
+    signal.throwIfAborted();
+    await context.route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || !permitted(url.pathname, request.method(), setup)) {
+        await route.abort();
+        return;
+      }
+      const response = await route.fetch({ maxRedirects: 0, timeout: 5_000 });
+      try {
+        if (response.status() >= 300 && response.status() < 400) {
+          await route.fulfill({ status: 409, body: 'Redirect blocked' });
+        } else {
+          await route.fulfill({ response });
+        }
+      } finally {
+        await response.dispose();
+      }
+    });
+    return await run(context.pages()[0] ?? await context.newPage());
+  } finally {
+    signal.removeEventListener('abort', abort);
+    try {
+      if (context) await close();
+    } finally {
+      try { await slot?.close(); } finally { await owner.close(); }
+    }
+  }
+}
+
+export async function visit(page: Page, path: string) {
+  const response = await page.goto(settings().origin + path, { waitUntil: 'domcontentloaded' });
+  switch (response?.status()) {
+    case 401: throw new ReadError('sign_in_required');
+    case 403: case 429: throw new ReadError('access_blocked');
+    case 404: throw new ReadError('not_found');
+    case 409: throw new ReadError('redirect_blocked');
+    case 200: return;
+    default: throw new ReadError('page_unavailable');
+  }
+}
+
+export async function identity(page: Page) {
+  await visit(page, '/identity');
+  const marker = await page.locator('main').getAttribute('data-account-id');
+  if (!marker) throw new ReadError('account_unverified');
+  return createHash('sha256').update(marker).digest('hex');
+}
+
+const accountPath = (alias: string) => join(settings().root, alias + '.json');
+
+export async function account(alias: string): Promise<Account | undefined> {
+  if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
+  try {
+    return JSON.parse(await readFile(accountPath(alias), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+export async function listAccounts() {
+  const files = await readdir(settings().root).catch(error => {
+    if (error.code === 'ENOENT') return [] as string[];
+    throw error;
+  });
+  return files.filter(file => file.endsWith('.json')).map(file => file.slice(0, -5))
+    .filter(alias => aliasPattern.test(alias)).sort();
+}
+
+export async function enroll(alias: string, signIn: (page: Page) => Promise<void>, signal: AbortSignal, headless = false) {
+  await withProfile(alias, true, signal, async page => {
+    const existing = await account(alias);
+    await visit(page, '/login');
+    await signIn(page);
+    const observed = await identity(page);
+    if (existing && existing.identity !== observed) throw new ReadError('account_mismatch');
+
+    const temp = accountPath(alias) + '.' + randomUUID();
+    try {
+      await writeFile(temp, JSON.stringify({ identity: observed }), { mode: 0o600, flag: 'wx' });
+      await rename(temp, accountPath(alias));
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }, headless);
+}
+
+export async function readAs<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>) {
+  const enrolled = await account(alias);
+  if (!enrolled) throw new ReadError('unknown_account');
+  return withProfile(alias, false, signal, async page => {
+    if (await identity(page) !== enrolled.identity) throw new ReadError('account_mismatch');
+    const result = await read(page);
+    if (await identity(page) !== enrolled.identity) throw new ReadError('account_mismatch');
+    signal.throwIfAborted();
+    return result;
+  });
+}
