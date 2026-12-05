@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "amazon-account-mcp",
+  "display_name": "Amazon Account",
+  "version": "0.1.0",
+  "description": "Read Amazon.com US order history from an enrolled Chrome profile on this Mac.",
+  "author": {
+    "name": "Amazon Account MCP"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/server.js"],
+      "env": {
+        "AMAZON_MCP_MODE": "us"
+      }
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": {
+      "node": ">=22"
+    }
+  },
+  "tools": [
+    {
+      "name": "list_accounts",
+      "description": "List enrolled Amazon US account aliases."
+    },
+    {
+      "name": "list_orders",
+      "description": "Read a page of Amazon US orders by purchase date."
+    }
+  ]
+}

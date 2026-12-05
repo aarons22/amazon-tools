@@ -2,6 +2,14 @@
 
 A local, read-only Amazon account MCP using installed Google Chrome. It starts in synthetic mode by default. Amazon.com US live mode supports account listing and order history.
 
+## Install in Claude Desktop
+
+Install `dist/amazon-account-mcp.mcpb` from **Settings → Desktop app → Extensions → Advanced settings → Install Extension**. It uses the local Amazon.com US profiles already enrolled on this Mac and starts the server when Claude needs it. Google Chrome must be installed. Amazon credentials stay in Chrome.
+
+If the bundle is missing, run `npm ci` and `npm run package:claude` from the project directory to build it. The bundle contains the server’s JavaScript and dependencies. Claude Desktop supplies Node.js.
+
+For a new or expired account, run the Amazon.com US setup command below. The extension picks up the profile the next time Claude calls a tool.
+
 ## Try it on macOS
 
 Install Node.js 24+ and Google Chrome, run `npm ci`, then start the fixture site with `npm run fixture`. Keep that terminal running. In another terminal run `npm run setup -- personal`, and choose **Account one** in Chrome. Setup verifies the signed-in account, saves the profile and closes Chrome automatically. Running setup again with a valid enrolled profile finishes without prompting for sign-in. Repeat with another alias and **Account two** to verify isolation. Reuse the same alias and synthetic account to refresh an expired session.
