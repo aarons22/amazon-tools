@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { parseUsOrderHistory } from '../src/amazon/us-order-history.ts';
+
+test('parse US order cards from synthetic storefront markup', { timeout: 20_000 }, async () => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    const header = (date: string, total: string) => `
+      <div class="order-header__header-list-item">Total <span class="aok-break-word">${total}</span></div>
+      <div class="order-header__header-list-item">Order placed <span class="aok-break-word">${date}</span></div>`;
+    const order = (date: string, total: string, identity: string) =>
+      `<article class="order-card">${header(date, total)}${identity}</article>`;
+    const primary = '<p class="yohtmlc-order-id">Order # <span dir="ltr">111-1111111-1111111</span></p>';
+    const details = '<a href="/gp/your-account/order-details?orderID=222-2222222-2222222">Order Details</a>';
+
+    await page.setContent(order('September 1, 2026', '$1,234.05', primary) + order('December 5, 2026', 'Unavailable', details));
+    assert.deepEqual((await parseUsOrderHistory(page)).orders, [
+      { orderId: '111-1111111-1111111', purchaseDate: '2026-09-01', amountMinor: 123405, currency: 'USD' },
+      { orderId: '222-2222222-2222222', purchaseDate: '2026-12-05', amountMinor: null, currency: null },
+    ]);
+
+    await page.setContent('<p class="no-orders-section">No orders in this period.</p>');
+    assert.deepEqual((await parseUsOrderHistory(page)).orders, []);
+
+    for (const html of [
+      '<p>Sign in</p>',
+      order('February 30, 2026', '$1.01', primary),
+      order('December 5, 2026', '$1.01', details.replace('/gp/your-account/', 'https://example.invalid/gp/your-account/')),
+      order('December 5, 2026', '$1.01', details.replace('order-details', 'cancel-order')),
+    ]) {
+      await page.setContent(html);
+      await assert.rejects(parseUsOrderHistory(page), /unexpected_layout/);
+    }
+  } finally {
+    await browser.close();
+  }
+});
