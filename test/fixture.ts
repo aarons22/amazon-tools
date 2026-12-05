@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 export const oldOrder = '111-1111111-1111111';
@@ -6,7 +6,7 @@ export const recentOrder = '222-2222222-2222222';
 export const otherOrder = '333-3333333-3333333';
 export const privateMarker = 'fixture-private-identity';
 
-export function fixture() {
+export function fixture(intercept?: (path: string, response: ServerResponse) => boolean) {
   return createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://fixture.invalid');
     const account = /\bfixture=(one|two)\b/.exec(request.headers.cookie ?? '')?.[1];
@@ -15,6 +15,7 @@ export function fixture() {
       response.end(html);
     };
     if (request.headers['user-agent'] !== 'Agent/AmazonAccountMCP') return send(403, 'Agent identification required');
+    if (intercept?.(url.pathname, response)) return;
     if (url.pathname === '/login') {
       if (request.method === 'POST') {
         let body = '';

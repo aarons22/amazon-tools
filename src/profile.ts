@@ -80,15 +80,19 @@ export async function withProfile<T>(
         await route.abort();
         return;
       }
-      const response = await route.fetch({ maxRedirects: 0, timeout: 5_000 });
       try {
-        if (response.status() >= 300 && response.status() < 400) {
-          await route.fulfill({ status: 409, body: 'Redirect blocked' });
-        } else {
-          await route.fulfill({ response });
+        const response = await route.fetch({ maxRedirects: 0, timeout: 5_000 });
+        try {
+          if (response.status() >= 300 && response.status() < 400) {
+            await route.fulfill({ status: 409, body: 'Redirect blocked' });
+          } else {
+            await route.fulfill({ response });
+          }
+        } finally {
+          await response.dispose();
         }
-      } finally {
-        await response.dispose();
+      } catch {
+        await route.abort().catch(() => {});
       }
     });
     return await run(context.pages()[0] ?? await context.newPage());
