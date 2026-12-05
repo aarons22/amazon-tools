@@ -41,4 +41,8 @@ In your MCP client, set `AMAZON_MCP_MODE=us` for the Node process running `src/s
 
 Pass `nextCursor` back with the same account and dates to continue. The response names the year and page checked. A page can have no matching orders while still returning a continuation. Order details, returns and refunds are available in synthetic mode while their live adapters are in development.
 
+To add another account, run setup with a new alias, for example `npm run setup:us -- work`. The server sends these steps to the client as MCP instructions, so Claude can explain them when asked.
+
+`node src/server.ts --http` serves claude.ai only the aliases listed in `AMAZON_MCP_ACCOUNTS`, comma-separated, such as `personal,work`. A single `AMAZON_MCP_ACCOUNT` still works. After enrolling a new account, add its alias to that variable and restart the server.
+
 Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before setup. If the tool reports `sign_in_required`, run setup for the same alias again.
