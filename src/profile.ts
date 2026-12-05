@@ -146,12 +146,34 @@ export async function listAccounts() {
     .filter(alias => aliasPattern.test(alias)).sort();
 }
 
-export async function enroll(alias: string, signIn: (page: Page) => Promise<void>, signal: AbortSignal, headless = false) {
+export async function enroll(
+  alias: string,
+  signal: AbortSignal,
+  options: { headless?: boolean; onLoginReady?: (page: Page) => Promise<void> } = {},
+) {
   await withProfile(alias, true, signal, async page => {
     const existing = await account(alias);
+    if (existing) {
+      const observed = await identity(page).catch(error => {
+        if (error instanceof ReadError && error.message === 'sign_in_required') return null;
+        throw error;
+      });
+      if (observed !== null) {
+        if (existing.identity !== observed) throw new ReadError('account_mismatch');
+        return;
+      }
+    }
+
     await visit(page, '/login');
-    await signIn(page);
+    await options.onLoginReady?.(page);
+    try {
+      await page.locator('main[data-sign-in="complete"]').waitFor({ timeout: 0 });
+    } catch (error) {
+      if (signal.aborted || page.isClosed()) throw new ReadError('setup_cancelled');
+      throw error;
+    }
     const observed = await identity(page);
+    signal.throwIfAborted();
     if (existing && existing.identity !== observed) throw new ReadError('account_mismatch');
 
     const temp = accountPath(alias) + '.' + randomUUID();
@@ -161,7 +183,7 @@ export async function enroll(alias: string, signIn: (page: Page) => Promise<void
     } finally {
       await rm(temp, { force: true });
     }
-  }, headless);
+  }, options.headless);
 }
 
 export async function readAs<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>) {

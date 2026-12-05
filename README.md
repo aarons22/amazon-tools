@@ -4,7 +4,7 @@ A local, read-only implementation against synthetic account pages. It uses insta
 
 ## Try it on macOS
 
-Install Node.js 24+ and Google Chrome, run `npm ci`, then start the fixture site with `npm run fixture`. Keep that terminal running. In another terminal run `npm run setup -- personal`, choose **Account one** in Chrome, and press Enter in the terminal. Repeat with another alias and **Account two** to verify isolation. Reuse the same alias and synthetic account to refresh an expired session.
+Install Node.js 24+ and Google Chrome, run `npm ci`, then start the fixture site with `npm run fixture`. Keep that terminal running. In another terminal run `npm run setup -- personal`, and choose **Account one** in Chrome. Setup verifies the signed-in account, saves the profile and closes Chrome automatically. Running setup again with a valid enrolled profile finishes without prompting for sign-in. Repeat with another alias and **Account two** to verify isolation. Reuse the same alias and synthetic account to refresh an expired session.
 
 Point a local MCP client at the absolute path to your Node executable and pass the absolute path to `src/server.ts` as its sole argument. The default fixture origin is `http://127.0.0.1:4317`. If you use a different fixture port, set `AMAZON_FIXTURE_ORIGIN` for both setup and the MCP client. The MCP server uses stdio.
 

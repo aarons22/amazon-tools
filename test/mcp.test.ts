@@ -56,7 +56,9 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
   try {
     const signal = AbortSignal.timeout(25_000);
     for (const alias of ['one', 'two']) {
-      await enroll(alias, page => page.getByRole('button', { name: 'Account ' + alias }).click(), signal, true);
+      await enroll(alias, signal, {
+        headless: true, onLoginReady: async page => page.getByRole('button', { name: 'Account ' + alias }).click(),
+      });
     }
     let client = await connect();
     const call = async (name: string, args = {}) => {

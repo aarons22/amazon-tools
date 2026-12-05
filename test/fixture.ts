@@ -23,7 +23,7 @@ export function fixture(intercept?: (path: string, response: ServerResponse) => 
         const selection = new URLSearchParams(body).get('account');
         if (selection !== 'one' && selection !== 'two') return send(400, 'Invalid account');
         response.setHeader('Set-Cookie', 'fixture=' + selection + '; Max-Age=86400; HttpOnly; SameSite=Strict; Path=/');
-        return send(200, '<main>Signed in. Return to the terminal.</main>');
+        return send(200, '<main data-sign-in="complete">Signed in. Verifying account.</main>');
       }
       return send(200, '<main><form method="post"><button name="account" value="one">Account one</button><button name="account" value="two">Account two</button></form></main>');
     }
