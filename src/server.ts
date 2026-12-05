@@ -3,32 +3,35 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
+import { usOrdersPage, usRoot, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
 import { aliasPattern, listAccounts, orderPattern, readAs, ReadError, settings } from './profile.ts';
 
-const server = new McpServer({ name: 'amazon-account-fixtures', version: '0.1.0' });
+const mode = process.env.AMAZON_MCP_MODE ?? 'fixture';
+const live = mode === 'us';
+const server = new McpServer({ name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0' });
 const lifetime = new AbortController();
-const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: live };
 const account = z.string().regex(aliasPattern);
 const window = z.strictObject({ from: date, to: date }).refine(value => value.from <= value.to);
 const cursor = z.uuid().optional();
-const continuations = new Map<string, { scope: string; offset: number; expiresAt: number }>();
+const continuations = new Map<string, { scope: string; offset: number; year?: number; expiresAt: number }>();
 
 function position(token: string | undefined, scope: string) {
-  if (!token) return 0;
+  if (!token) return { offset: 0, year: undefined };
   const state = continuations.get(token);
   if (!state || state.expiresAt <= Date.now() || state.scope !== scope) throw new ReadError('invalid_cursor');
-  return state.offset;
+  return state;
 }
 
-function continuation(scope: string, offset: number | null) {
+function continuation(scope: string, offset: number | null, year?: number) {
   if (offset === null) return null;
   if (continuations.size >= 128) {
     const oldest = continuations.keys().next();
     if (!oldest.done) continuations.delete(oldest.value);
   }
   const token = randomUUID();
-  continuations.set(token, { scope, offset, expiresAt: Date.now() + 10 * 60_000 });
+  continuations.set(token, { scope, offset, year, expiresAt: Date.now() + 10 * 60_000 });
   return token;
 }
 
@@ -48,18 +51,30 @@ const operationSignal = (signal: AbortSignal) =>
   AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(30_000)]);
 
 server.registerTool('list_accounts', {
-  description: 'List enrolled synthetic account aliases. Does not check session status.', annotations,
+  description: 'List enrolled account aliases. Does not check session status.', annotations,
   inputSchema: z.strictObject({}),
 }, () => respond(async () => ({
-  accounts: (await listAccounts()).map(alias => ({ alias, marketplace: 'synthetic-us' })),
+  accounts: (await listAccounts(live ? usRoot : undefined)).map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' })),
 })));
 
 server.registerTool('list_orders', {
-  description: 'Read one page of synthetic orders by purchase date.', annotations,
+  description: 'Read one page of orders by purchase date.', annotations,
   inputSchema: z.strictObject({ account, purchaseWindow: window, cursor }),
 }, (input, { signal }) => respond(async () => {
   const scope = JSON.stringify(['orders', input.account, input.purchaseWindow.from, input.purchaseWindow.to]);
-  const offset = position(input.cursor, scope);
+  const { offset, year } = position(input.cursor, scope);
+  if (live) {
+    const calendarYear = year ?? Number(input.purchaseWindow.to.slice(0, 4));
+    const result = await withUsAccount(input.account, operationSignal(signal), page =>
+      usOrdersPage(page, input.purchaseWindow, calendarYear, offset));
+    return {
+      orders: result.orders, nextCursor: continuation(scope, result.next?.offset ?? null, result.next?.year),
+      coverage: {
+        purchaseWindow: input.purchaseWindow, source: result.source, observedAt: result.observedAt,
+        searchedYear: calendarYear, pageIndex: offset,
+      },
+    };
+  }
   const result = await readAs(input.account, operationSignal(signal), page => ordersPage(page, input.purchaseWindow, offset));
   return {
     orders: result.orders, nextCursor: continuation(scope, result.next),
@@ -67,31 +82,34 @@ server.registerTool('list_orders', {
   };
 }));
 
-server.registerTool('get_order', {
-  description: 'Read items, returns and refunds linked to one synthetic order.', annotations,
-  inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),
-}, (input, { signal }) => respond(() =>
-  readAs(input.account, operationSignal(signal), page => orderDetail(page, input.orderId))));
+if (!live) {
+  server.registerTool('get_order', {
+    description: 'Read items, returns and refunds linked to one synthetic order.', annotations,
+    inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),
+  }, (input, { signal }) => respond(() =>
+    readAs(input.account, operationSignal(signal), page => orderDetail(page, input.orderId))));
 
-server.registerTool('find_refunds', {
-  description: 'Read refunds from one page of synthetic purchases within the stated coverage. Undated refunds may need reconciliation.',
-  annotations,
-  inputSchema: z.strictObject({
-    account, refundWindow: window, purchaseWindow: window.optional(), amountMinor: z.number().int().nonnegative().optional(),
-    currency: z.literal('USD').optional(), cursor,
-  }),
-}, (input, { signal }) => respond(async () => {
-  const purchaseWindow = input.purchaseWindow ?? input.refundWindow;
-  const scope = JSON.stringify(['refunds', input.account, purchaseWindow.from, purchaseWindow.to,
-    input.refundWindow.from, input.refundWindow.to, input.amountMinor, input.currency]);
-  const offset = position(input.cursor, scope);
-  const result = await readAs(input.account, operationSignal(signal), page =>
-    refundPage(page, purchaseWindow, input.refundWindow, input.amountMinor, offset));
-  return {
-    refunds: result.refunds, nextCursor: continuation(scope, result.next), retryCursor: continuation(scope, result.retry),
-    coverage: { ...result.coverage, observedAt: new Date().toISOString() },
-  };
-}));
+  server.registerTool('find_refunds', {
+    description: 'Read refunds from one page of synthetic purchases within the stated coverage. Undated refunds may need reconciliation.',
+    annotations,
+    inputSchema: z.strictObject({
+      account, refundWindow: window, purchaseWindow: window.optional(), amountMinor: z.number().int().nonnegative().optional(),
+      currency: z.literal('USD').optional(), cursor,
+    }),
+  }, (input, { signal }) => respond(async () => {
+    const purchaseWindow = input.purchaseWindow ?? input.refundWindow;
+    const scope = JSON.stringify(['refunds', input.account, purchaseWindow.from, purchaseWindow.to,
+      input.refundWindow.from, input.refundWindow.to, input.amountMinor, input.currency]);
+    const { offset } = position(input.cursor, scope);
+    const result = await readAs(input.account, operationSignal(signal), page =>
+      refundPage(page, purchaseWindow, input.refundWindow, input.amountMinor, offset));
+    return {
+      refunds: result.refunds, nextCursor: continuation(scope, result.next), retryCursor: continuation(scope, result.retry),
+      coverage: { ...result.coverage, observedAt: new Date().toISOString() },
+    };
+  }));
+
+}
 
 const transport = new StdioServerTransport();
 server.server.onclose = () => lifetime.abort();
@@ -102,7 +120,8 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 try {
-  settings();
+  if (!live && mode !== 'fixture') throw new ReadError('invalid_mode');
+  if (!live) settings();
   await server.connect(transport);
 } catch {
   console.error('server_start_failed');

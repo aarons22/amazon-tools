@@ -1,6 +1,6 @@
 # Amazon account MCP
 
-A local, read-only implementation against synthetic account pages. It uses installed Google Chrome and accepts only a loopback fixture origin. There is no live Amazon adapter.
+A local, read-only Amazon account MCP using installed Google Chrome. It starts in synthetic mode by default. Amazon.com US live mode supports account listing and order history.
 
 ## Try it on macOS
 
@@ -21,8 +21,16 @@ Profiles and account bindings live under `~/Library/Application Support/Amazon M
 
 Run `npm run typecheck` and `npm test` to exercise the Chrome profile and MCP subprocess flows. The tests start their own fixture servers on ephemeral loopback ports.
 
-## Amazon.com US session check
+## Amazon.com US live mode
 
-Run `npm run setup:us -- personal` to open the dedicated live Chrome profile and sign in directly in Chrome. The check closes Chrome after it recognizes Your Orders or encounters an access block. Run `npm run setup:us -- personal --check` to check the same profile after restart. The check reports status only. It does not yet enroll a verified account identity or enable live MCP tools.
+Run `npm run setup:us -- personal` to open the dedicated Chrome profile. Sign in directly in Chrome if prompted. Setup verifies Your Orders and binds the alias to a local hash of the account’s own Amazon profile ID. It closes Chrome automatically. To verify a previously enrolled account after reopening Chrome, run `npm run setup:us -- personal --check`.
 
-Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before running setup.
+In your MCP client, set `AMAZON_MCP_MODE=us` for the Node process running `src/server.ts`. Live mode offers `list_accounts` and `list_orders`. For example, call `list_orders` with:
+
+```json
+{"account":"personal","purchaseWindow":{"from":"2026-01-01","to":"2026-12-31"}}
+```
+
+Pass `nextCursor` back with the same account and dates to continue. The response names the year and page checked. A page can have no matching orders while still returning a continuation. Order details, returns and refunds are available in synthetic mode while their live adapters are in development.
+
+Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before setup. If the tool reports `sign_in_required`, run setup for the same alias again.

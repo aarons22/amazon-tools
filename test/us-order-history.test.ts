@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { parseUsOrderHistory } from '../src/amazon/us-order-history.ts';
+import { isUsReadUrl } from '../src/amazon/us-session.ts';
 
 test('parse US order cards from synthetic storefront markup', { timeout: 20_000 }, async () => {
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -36,4 +37,21 @@ test('parse US order cards from synthetic storefront markup', { timeout: 20_000 
   } finally {
     await browser.close();
   }
+});
+
+test('live navigation allows only Amazon history and own-profile routes', () => {
+  for (const url of [
+    'https://www.amazon.com/your-orders/orders?timeFilter=year-2026&page=1',
+    'https://www.amazon.com/gp/profile',
+    'https://www.amazon.com/gp/profile/amzn1.account.EXAMPLE',
+  ]) assert(isUsReadUrl(new URL(url)));
+
+  for (const url of [
+    'https://www.amazon.com/your-orders/orders/cancel',
+    'https://www.amazon.com/ap/signin',
+    'https://www.amazon.com/gp/css/homepage.html',
+    'https://www.amazon.com.example.org/your-orders/orders',
+    'https://example@www.amazon.com/your-orders/orders',
+    'http://www.amazon.com/your-orders/orders',
+  ]) assert(!isUsReadUrl(new URL(url)));
 });

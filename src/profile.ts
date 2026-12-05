@@ -132,20 +132,20 @@ export async function identity(page: Page) {
   return createHash('sha256').update(marker).digest('hex');
 }
 
-const accountPath = (alias: string) => join(settings().root, alias + '.json');
+const accountPath = (alias: string, root: string) => join(root, alias + '.json');
 
-export async function account(alias: string): Promise<Account | undefined> {
+export async function account(alias: string, root = settings().root): Promise<Account | undefined> {
   if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
   try {
-    return JSON.parse(await readFile(accountPath(alias), 'utf8'));
+    return JSON.parse(await readFile(accountPath(alias, root), 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
 
-export async function listAccounts() {
-  const files = await readdir(settings().root).catch(error => {
+export async function listAccounts(root = settings().root) {
+  const files = await readdir(root).catch(error => {
     if (error.code === 'ENOENT') return [] as string[];
     throw error;
   });
@@ -181,16 +181,23 @@ export async function enroll(
     }
     const observed = await identity(page);
     signal.throwIfAborted();
-    if (existing && existing.identity !== observed) throw new ReadError('account_mismatch');
-
-    const temp = accountPath(alias) + '.' + randomUUID();
-    try {
-      await writeFile(temp, JSON.stringify({ identity: observed }), { mode: 0o600, flag: 'wx' });
-      await rename(temp, accountPath(alias));
-    } finally {
-      await rm(temp, { force: true });
-    }
+    await saveAccount(alias, observed, settings().root);
   }, options.headless);
+}
+
+// Callers hold the profile lock while checking and writing its binding.
+export async function saveAccount(alias: string, identity: string, root: string) {
+  const existing = await account(alias, root);
+  if (existing && existing.identity !== identity) throw new ReadError('account_mismatch');
+  if (existing) return;
+  const path = accountPath(alias, root);
+  const temp = path + '.' + randomUUID();
+  try {
+    await writeFile(temp, JSON.stringify({ identity }), { mode: 0o600, flag: 'wx' });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 export async function readAs<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>) {
