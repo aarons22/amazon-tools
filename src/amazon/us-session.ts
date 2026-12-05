@@ -4,13 +4,17 @@ import { join } from 'node:path';
 import type { Page, Route } from 'playwright';
 import { account, ReadError, withChromeProfile } from '../profile.ts';
 import { parseUsOrderHistory } from './us-order-history.ts';
+import { parseUsOrderDetail } from './us-order-detail.ts';
+import { fetchTransactionsAfter, parseTransactionsPage, transactionsPath, type Transaction } from './us-transactions.ts';
+import { orderPattern } from '../profile.ts';
 import type { Window } from './orders.ts';
 
 const origin = 'https://www.amazon.com';
 const orderPaths = new Set(['/your-orders/orders', '/gp/your-account/order-history']);
+const detailPath = '/gp/your-account/order-details';
 const profilePath = /^\/gp\/profile\/(amzn1\.account\.[A-Za-z0-9]+)\/?$/;
 export const usRoot = join(homedir(), 'Library', 'Application Support', 'Amazon Account MCP');
-const agent = 'Agent/AmazonAccountMCP';
+export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export function withUsSession<T>(
@@ -42,7 +46,14 @@ export async function waitForUsOrders(page: Page, timeout: number) {
 
 export function isUsReadUrl(url: URL) {
   return url.origin === origin && !url.username && !url.password &&
-    (orderPaths.has(url.pathname) || url.pathname === '/gp/profile' || profilePath.test(url.pathname));
+    (orderPaths.has(url.pathname) || url.pathname === '/gp/profile' || profilePath.test(url.pathname) ||
+      url.pathname === transactionsPath || isDetailUrl(url));
+}
+
+function isDetailUrl(url: URL) {
+  const ids = url.searchParams.getAll('orderID');
+  return url.pathname === detailPath && ids.length === 1 && orderPattern.test(ids[0]) &&
+    [...url.searchParams.keys()].every(name => name === 'orderID' || name === 'ref_');
 }
 
 function checkPage(url: URL, status: number | undefined) {
@@ -151,5 +162,52 @@ export async function usOrdersPage(page: Page, window: Window, year: number, off
     orders: history.orders.filter(order => order.purchaseDate >= window.from && order.purchaseDate <= window.to),
     next: href ? { year, offset: offset + 1 } :
       year > Number(window.from.slice(0, 4)) ? { year: year - 1, offset: 0 } : null,
+  };
+}
+
+export async function usOrderDetail(page: Page, orderId: string) {
+  if (!orderPattern.test(orderId)) throw new ReadError('invalid_order');
+  await readUsPage(page, detailPath + '?' + new URLSearchParams({ orderID: orderId }));
+  if (new URL(page.url()).pathname !== detailPath) throw new ReadError('unexpected_layout');
+  return parseUsOrderDetail(page, orderId);
+}
+
+const transactionPagesPerCall = 10;
+
+// Scan payment history newest first until it passes the window's start or the per-call page budget runs out.
+export async function usTransactionsPage(page: Page, window: Window, startKey: string | null) {
+  await readUsPage(page, transactionsPath);
+  if (new URL(page.url()).pathname !== transactionsPath) throw new ReadError('unexpected_layout');
+  const first = await parseTransactionsPage(page);
+  let batch = startKey === null ? first : await fetchTransactionsAfter(page, first.session, startKey, agent);
+  const seen: Transaction[] = [];
+  for (let fetched = 1; ; fetched++) {
+    seen.push(...batch.transactions);
+    const oldest = batch.transactions.at(-1)?.date;
+    if (batch.nextKey === null || (oldest !== undefined && oldest < window.from) || fetched >= transactionPagesPerCall) break;
+    batch = await fetchTransactionsAfter(page, first.session, batch.nextKey, agent);
+  }
+  const dates = seen.map(row => row.date).sort();
+  const reachedStart = batch.nextKey === null || (dates[0] !== undefined && dates[0] < window.from);
+  return {
+    transactions: seen.filter(row => row.date >= window.from && row.date <= window.to),
+    nextKey: reachedStart ? null : batch.nextKey,
+    coverage: {
+      source: 'amazon_us_payment_transactions',
+      scannedFrom: dates[0] ?? null,
+      scannedTo: dates.at(-1) ?? null,
+      reachedHistoryEnd: batch.nextKey === null,
+      completeForWindow: reachedStart,
+    },
+  };
+}
+
+export async function usRefundsPage(page: Page, refundWindow: Window, amountMinor: number | undefined, startKey: string | null) {
+  const { transactions, ...rest } = await usTransactionsPage(page, refundWindow, startKey);
+  return {
+    ...rest,
+    refunds: transactions
+      .filter(row => row.isRefund && (amountMinor === undefined || Math.abs(row.amountMinor) === amountMinor))
+      .map(({ isRefund: _, ...row }) => row),
   };
 }

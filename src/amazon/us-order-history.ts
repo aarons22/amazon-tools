@@ -33,7 +33,7 @@ function total(value: string | null) {
 
 const asinPattern = /^[A-Z0-9]{10}$/;
 
-function productAsin(href: string | null) {
+export function productAsin(href: string | null) {
   const link = href ? URL.parse(href, amazonOrigin) : null;
   const asin = link?.origin === amazonOrigin ? /^\/dp\/([^/]+)\/?$/.exec(link.pathname)?.[1] : undefined;
   return asin && asinPattern.test(asin) ? asin : null;

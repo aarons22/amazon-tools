@@ -1,6 +1,6 @@
 # Amazon account MCP
 
-A local, read-only Amazon account MCP using installed Google Chrome. It starts in synthetic mode by default. Amazon.com US live mode supports account listing and order history.
+A local, read-only Amazon account MCP using installed Google Chrome. It starts in synthetic mode by default. Amazon.com US live mode supports account listing, order history with items, order details, payment history and refunds.
 
 ## Install in Claude Desktop
 
@@ -33,12 +33,22 @@ Run `npm run typecheck` and `npm test` to exercise the Chrome profile and MCP su
 
 Run `npm run setup:us -- personal` to open the dedicated Chrome profile. Sign in directly in Chrome if prompted. Setup verifies Your Orders and binds the alias to a local hash of the account’s own Amazon profile ID. It closes Chrome automatically. To verify a previously enrolled account after reopening Chrome, run `npm run setup:us -- personal --check`.
 
-In your MCP client, set `AMAZON_MCP_MODE=us` for the Node process running `src/server.ts`. Live mode offers `list_accounts` and `list_orders`. For example, call `list_orders` with:
+In your MCP client, set `AMAZON_MCP_MODE=us` for the Node process running `src/server.ts`. Reads run in headless Chrome with JavaScript off; setup opens a visible window.
 
-```json
-{"account":"personal","purchaseWindow":{"from":"2026-01-01","to":"2026-12-31"}}
-```
+| Tool | Example arguments | Returns |
+| --- | --- | --- |
+| `list_accounts` | `{}` | Enrolled aliases. |
+| `list_orders` | `{"account":"personal","purchaseWindow":{"from":"2026-01-01","to":"2026-12-31"}}` | Orders by purchase date with item titles, ASINs and quantities. Whole Foods orders list no items. |
+| `get_order` | `{"account":"personal","orderId":"111-1111111-1111111"}` | Shipments with status, items with seller and unit price, and charge lines including grand and refund totals. Never the address or card. |
+| `list_transactions` | `{"account":"personal","paymentWindow":{"from":"2026-11-01","to":"2026-11-30"}}` | Payment history by charge date: signed cents (charges negative), status, order numbers, merchant and card name, never card digits. |
+| `find_refunds` | `{"account":"personal","refundWindow":{"from":"2026-01-01","to":"2026-12-31"}}` | Refunds from payment history by issue date, optionally filtered by `amountMinor`. |
 
-Pass `nextCursor` back with the same account and dates to continue. The response names the year and page checked. A page can have no matching orders while still returning a continuation. Order details, returns and refunds are available in synthetic mode while their live adapters are in development.
+Pass `nextCursor` back with the same arguments to continue; cursors expire after 10 minutes. `list_orders` names the year and page checked, and a page can have no matching orders while still returning a continuation. The payment-history tools scan up to 200 transactions per call and report `coverage.completeForWindow`.
+
+Older payment history loads through one `POST` to Amazon's `get-transactions` endpoint, built from the tokens on the transactions page. That is the only non-GET request live mode makes. Page navigation is limited to order history, order details for a single valid order ID, payment history and the account's own profile.
+
+### Remote access
+
+`AMAZON_MCP_MODE=us AMAZON_MCP_ACCOUNT=personal node src/server.ts --http` serves one account over Streamable HTTP at `http://127.0.0.1:4318/mcp`, for a tunnel such as Cloudflare Tunnel to expose. Requests need `Authorization: Bearer <key>`, where the key is 64 hex characters in `~/Library/Application Support/Amazon Account MCP/connector-token` with mode `600`. Create it with `(umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)`.
 
 Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before setup. If the tool reports `sign_in_required`, run setup for the same alias again.

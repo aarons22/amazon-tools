@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
-import { usOrdersPage, usRoot, withUsAccount } from './amazon/us-session.ts';
+import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
 import { aliasPattern, listAccounts, orderPattern, readAs, ReadError, settings } from './profile.ts';
 
@@ -14,23 +14,23 @@ const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint:
 const account = z.string().regex(aliasPattern);
 const window = z.strictObject({ from: date, to: date }).refine(value => value.from <= value.to);
 const cursor = z.uuid().optional();
-const continuations = new Map<string, { scope: string; offset: number; year?: number; expiresAt: number }>();
+const continuations = new Map<string, { scope: string; offset: number; year?: number; key?: string; expiresAt: number }>();
 
 function position(token: string | undefined, scope: string) {
-  if (!token) return { offset: 0, year: undefined };
+  if (!token) return { offset: 0, year: undefined, key: undefined };
   const state = continuations.get(token);
   if (!state || state.expiresAt <= Date.now() || state.scope !== scope) throw new ReadError('invalid_cursor');
   return state;
 }
 
-function continuation(scope: string, offset: number | null, year?: number) {
+function continuation(scope: string, offset: number | null, year?: number, key?: string) {
   if (offset === null) return null;
   if (continuations.size >= 128) {
     const oldest = continuations.keys().next();
     if (!oldest.done) continuations.delete(oldest.value);
   }
   const token = randomUUID();
-  continuations.set(token, { scope, offset, year, expiresAt: Date.now() + 10 * 60_000 });
+  continuations.set(token, { scope, offset, year, key, expiresAt: Date.now() + 10 * 60_000 });
   return token;
 }
 
@@ -86,7 +86,54 @@ function createServer(lifetime: AbortSignal, allowedAccount?: string) {
     };
   }));
 
-  if (!live) {
+  if (live) {
+    server.registerTool('get_order', {
+      description: 'Read one order\'s detail page: shipments with their displayed status (delivered, refunded, return complete, cancelled), items with ASIN, seller, quantity and unit price, and the charge summary including grand total and refund total. Refund dates are not shown here; use find_refunds.',
+      annotations,
+      inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),
+    }, (input, { signal }) => respond(async () => {
+      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      return withUsAccount(input.account, operationSignal(signal), page => usOrderDetail(page, input.orderId));
+    }));
+
+    server.registerTool('list_transactions', {
+      description: 'List Amazon payment history (card charges and refunds) by the date the payment was made, newest first. Each transaction has its date, signed amount in cents (charges negative, refunds positive), status, linked order numbers, merchant descriptor and payment method name. Use it to match bank or card transactions to orders. One call scans up to 200 transactions; when coverage.completeForWindow is false, pass nextCursor to keep going.',
+      annotations,
+      inputSchema: z.strictObject({ account, paymentWindow: window, cursor }),
+    }, (input, { signal }) => respond(async () => {
+      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      const scope = JSON.stringify(['us-transactions', input.account, input.paymentWindow.from, input.paymentWindow.to]);
+      const { key } = position(input.cursor, scope);
+      if (input.cursor && !key) throw new ReadError('invalid_cursor');
+      const result = await withUsAccount(input.account, operationSignal(signal), page =>
+        usTransactionsPage(page, input.paymentWindow, key ?? null));
+      return {
+        transactions: result.transactions.map(({ isRefund: _, ...row }) => row),
+        nextCursor: result.nextKey === null ? null : continuation(scope, 0, undefined, result.nextKey),
+        coverage: { paymentWindow: input.paymentWindow, ...result.coverage, observedAt: new Date().toISOString() },
+      };
+    }));
+
+    server.registerTool('find_refunds', {
+      description: 'Find refunds in Amazon payment history by the date the refund was issued, newest first. Each refund has its date, amount in cents, linked order numbers and payment method name. One call scans up to 200 payment transactions; when coverage.completeForWindow is false, pass nextCursor to keep searching older history.',
+      annotations,
+      inputSchema: z.strictObject({
+        account, refundWindow: window, amountMinor: z.number().int().positive().optional(), cursor,
+      }),
+    }, (input, { signal }) => respond(async () => {
+      if (allowedAccount && input.account !== allowedAccount) throw new ReadError('unknown_account');
+      const scope = JSON.stringify(['us-refunds', input.account, input.refundWindow.from, input.refundWindow.to, input.amountMinor]);
+      const { key } = position(input.cursor, scope);
+      if (input.cursor && !key) throw new ReadError('invalid_cursor');
+      const result = await withUsAccount(input.account, operationSignal(signal), page =>
+        usRefundsPage(page, input.refundWindow, input.amountMinor, key ?? null));
+      return {
+        refunds: result.refunds,
+        nextCursor: result.nextKey === null ? null : continuation(scope, 0, undefined, result.nextKey),
+        coverage: { refundWindow: input.refundWindow, ...result.coverage, observedAt: new Date().toISOString() },
+      };
+    }));
+  } else {
     server.registerTool('get_order', {
       description: 'Read items, returns and refunds linked to one synthetic order.', annotations,
       inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),

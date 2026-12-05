@@ -60,6 +60,9 @@ test('live navigation allows only Amazon history and own-profile routes', () => 
     'https://www.amazon.com/your-orders/orders?timeFilter=year-2026&page=1',
     'https://www.amazon.com/gp/profile',
     'https://www.amazon.com/gp/profile/amzn1.account.EXAMPLE',
+    'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111',
+    'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111&ref_=x',
+    'https://www.amazon.com/cpe/yourpayments/transactions',
   ]) assert(isUsReadUrl(new URL(url)));
 
   for (const url of [
@@ -69,5 +72,10 @@ test('live navigation allows only Amazon history and own-profile routes', () => 
     'https://www.amazon.com.example.org/your-orders/orders',
     'https://example@www.amazon.com/your-orders/orders',
     'http://www.amazon.com/your-orders/orders',
+    'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111&orderID=222-2222222-2222222',
+    'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111&action=cancel',
+    'https://www.amazon.com/gp/your-account/order-details?orderID=bad',
+    'https://www.amazon.com/gp/css/summary/edit.html?orderID=111-1111111-1111111',
+    'https://www.amazon.com/payments-portal/data/iris/live/v1/data/manage/get-transactions',
   ]) assert(!isUsReadUrl(new URL(url)));
 });
