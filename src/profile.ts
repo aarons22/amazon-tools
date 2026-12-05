@@ -40,11 +40,12 @@ export function permitted(path: string, method: string, setup: boolean) {
     (path.startsWith('/orders/') && orderPattern.test(path.slice(8)));
 }
 
-export async function withProfile<T>(
-  alias: string, setup: boolean, signal: AbortSignal, run: (page: Page) => Promise<T>, headless = !setup,
+export async function withChromeProfile<T>(
+  root: string, alias: string, signal: AbortSignal,
+  options: Parameters<typeof chromium.launchPersistentContext>[1],
+  run: (context: BrowserContext) => Promise<T>,
 ) {
   if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
-  const { root, origin } = settings();
   await mkdir(root, { recursive: true, mode: 0o700 });
   const owner = await unlockable(join(root, alias + '.lock'));
   if (!owner) throw new ReadError('profile_busy');
@@ -63,13 +64,29 @@ export async function withProfile<T>(
     const directory = join(root, alias);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     context = await chromium.launchPersistentContext(directory, {
-      channel: 'chrome', headless, timeout: 15_000, serviceWorkers: 'block',
-      userAgent: 'Agent/AmazonAccountMCP',
+      channel: 'chrome', timeout: 15_000, serviceWorkers: 'block',
+      userAgent: 'Agent/AmazonAccountMCP', ...options,
     });
     context.setDefaultTimeout(5_000);
     context.setDefaultNavigationTimeout(5_000);
     signal.addEventListener('abort', abort, { once: true });
     signal.throwIfAborted();
+    return await run(context);
+  } finally {
+    signal.removeEventListener('abort', abort);
+    try {
+      if (context) await close();
+    } finally {
+      try { await slot?.close(); } finally { await owner.close(); }
+    }
+  }
+}
+
+export async function withProfile<T>(
+  alias: string, setup: boolean, signal: AbortSignal, run: (page: Page) => Promise<T>, headless = !setup,
+) {
+  const { root, origin } = settings();
+  return withChromeProfile(root, alias, signal, { headless }, async context => {
     await context.route('**/*', async route => {
       const request = route.request();
       const url = new URL(request.url());
@@ -93,14 +110,7 @@ export async function withProfile<T>(
       }
     });
     return await run(context.pages()[0] ?? await context.newPage());
-  } finally {
-    signal.removeEventListener('abort', abort);
-    try {
-      if (context) await close();
-    } finally {
-      try { await slot?.close(); } finally { await owner.close(); }
-    }
-  }
+  });
 }
 
 export async function visit(page: Page, path: string) {

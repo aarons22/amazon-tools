@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "setup": "node src/setup.ts",
+    "setup:us": "node src/setup-us.ts",
     "fixture": "node test/fixture.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"

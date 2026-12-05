@@ -20,3 +20,9 @@ Pass the returned `nextCursor` as `cursor` with the same filters. A populated `r
 Profiles and account bindings live under `~/Library/Application Support/Amazon MCP Fixtures` by default. Set `AMAZON_FIXTURE_HOME` for both setup and the server to use a different directory. To reset synthetic state, stop the server and setup browsers before removing that fixture directory. The directory must contain only synthetic sessions.
 
 Run `npm run typecheck` and `npm test` to exercise the Chrome profile and MCP subprocess flows. The tests start their own fixture servers on ephemeral loopback ports.
+
+## Amazon.com US session check
+
+Run `npm run setup:us -- personal` to open the dedicated live Chrome profile and sign in directly in Chrome. The check closes Chrome after it recognizes Your Orders or encounters an access block. Run `npm run setup:us -- personal --check` to check the same profile after restart. The check reports status only. It does not yet enroll a verified account identity or enable live MCP tools.
+
+Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before running setup.
