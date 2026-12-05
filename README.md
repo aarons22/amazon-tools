@@ -1,58 +1,140 @@
-# Amazon account MCP
+# Amazon Account MCP
 
-A local, read-only Amazon account MCP using installed Google Chrome. It starts in synthetic mode by default. Amazon.com US live mode supports account listing, order history with items, order details, payment history and refunds.
+A read-only MCP server for your Amazon.com (US) account. It lets Claude, Codex or another MCP client look up your orders, order details, payment history and refunds. Each account signs in through its own Google Chrome profile on your Mac. Your Amazon password stays in Chrome and is never given to the server or the AI client.
 
-## Install in Claude Desktop
+## Prerequisites
 
-Install `dist/amazon-account-mcp.mcpb` from **Settings → Desktop app → Extensions → Advanced settings → Install Extension**. It uses the local Amazon.com US profiles already enrolled on this Mac and starts the server when Claude needs it. Google Chrome must be installed. Amazon credentials stay in Chrome.
+- macOS
+- Google Chrome
+- Node.js 24 or later
+- For remote access only: a Cloudflare account with a domain, and `cloudflared` (`brew install cloudflared`)
 
-If the bundle is missing, run `npm ci` and `npm run package:claude` from the project directory to build it. The bundle contains the server’s JavaScript and dependencies. Claude Desktop supplies Node.js.
+Install dependencies from the project directory:
 
-For a new or expired account, run the Amazon.com US setup command below. The extension picks up the profile the next time Claude calls a tool.
+```sh
+npm ci
+```
 
-## Try it on macOS
+## 1. Set up accounts
 
-Install Node.js 24+ and Google Chrome, run `npm ci`, then start the fixture site with `npm run fixture`. Keep that terminal running. In another terminal run `npm run setup -- personal`, and choose **Account one** in Chrome. Setup verifies the signed-in account, saves the profile and closes Chrome automatically. Running setup again with a valid enrolled profile finishes without prompting for sign-in. Repeat with another alias and **Account two** to verify isolation. Reuse the same alias and synthetic account to refresh an expired session.
+Enroll each Amazon account under a short lowercase alias, such as `personal`:
 
-Point a local MCP client at the absolute path to your Node executable and pass the absolute path to `src/server.ts` as its sole argument. The default fixture origin is `http://127.0.0.1:4317`. If you use a different fixture port, set `AMAZON_FIXTURE_ORIGIN` for both setup and the MCP client. The MCP server uses stdio.
+```sh
+npm run setup:us -- personal
+```
 
-| Tool | Example arguments |
+A Chrome window opens. Sign in to Amazon there. Setup checks that Your Orders loads, saves the profile and closes Chrome. To add another account, run setup with a new alias (for example `npm run setup:us -- work`) and sign in with that account.
+
+- **Session expired?** If a tool returns `sign_in_required`, run the same command again with the same alias.
+- **Check an account:** `npm run setup:us -- personal --check`
+- Quit any Chrome window already using that profile before you run setup.
+- Profiles are stored in `~/Library/Application Support/Amazon Account MCP/<alias>`.
+
+## 2. Connect a client
+
+### Local: Claude Desktop, Claude Code or Codex on the same Mac
+
+The server uses stdio and needs `AMAZON_MCP_MODE=us`. Use the full path to your `node` binary (`which node`) and to `src/server.ts`.
+
+Claude Code:
+
+```sh
+claude mcp add amazon --env AMAZON_MCP_MODE=us -- "$(which node)" "$PWD/src/server.ts"
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.amazon]
+command = "/path/to/node"
+args = ["/path/to/amazon-tools/src/server.ts"]
+env = { AMAZON_MCP_MODE = "us" }
+```
+
+Claude Desktop can install the server as an extension instead. Build it with `npm run package:claude`, then install `dist/amazon-account-mcp.mcpb` from **Settings → Extensions → Advanced settings → Install Extension**.
+
+### Remote: claude.ai, Claude mobile or Codex on another machine
+
+In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp`. Every request must carry an access key. Put a Cloudflare Tunnel in front of it to reach it from the internet.
+
+**Create the access key** (64 hex characters, readable only by you):
+
+```sh
+(umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)
+```
+
+**Start the server** and list the aliases it may serve, separated by commas:
+
+```sh
+AMAZON_MCP_MODE=us AMAZON_MCP_ACCOUNTS=personal,work node src/server.ts --http
+```
+
+Aliases not on this list are refused, even if they are enrolled. After you enroll a new account, add its alias here and restart the server.
+
+**Expose it with Cloudflare Tunnel:**
+
+```sh
+cloudflared tunnel login
+cloudflared tunnel create amazon-mcp
+cloudflared tunnel route dns amazon-mcp amazon-mcp.example.com
+```
+
+Then create `~/.cloudflared/amazon-mcp.yml`:
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: /Users/<you>/.cloudflared/<tunnel-id>.json
+ingress:
+  - hostname: amazon-mcp.example.com
+    path: ^/mcp$
+    service: http://127.0.0.1:4318
+  - service: http_status:404
+```
+
+Start it with `cloudflared tunnel --config ~/.cloudflared/amazon-mcp.yml run`.
+
+**Add the connector** using the URL `https://amazon-mcp.example.com/mcp` and the header `Authorization: Bearer <access key>`:
+
+- **claude.ai:** go to **Settings → Connectors → Add custom connector** and enter the URL and access key.
+- **Codex:** add the following to `~/.codex/config.toml`, and set `AMAZON_MCP_TOKEN` to the key in your environment:
+
+  ```toml
+  [mcp_servers.amazon]
+  url = "https://amazon-mcp.example.com/mcp"
+  bearer_token_env_var = "AMAZON_MCP_TOKEN"
+  ```
+
+- **Claude Code:** run
+  `claude mcp add --transport http amazon https://amazon-mcp.example.com/mcp --header "Authorization: Bearer $AMAZON_MCP_TOKEN"`
+
+Tips:
+
+- Only route `/mcp` through the tunnel, as the config above does. The server itself accepts only `/mcp`, and it rejects browser requests from any origin other than claude.ai or claude.com.
+- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Put `AMAZON_MCP_MODE` and `AMAZON_MCP_ACCOUNTS` in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
+- To revoke access, replace the key in `connector-token`, then restart the server.
+- The Mac must be awake for remote requests to work.
+
+## Tools
+
+| Tool | What it returns |
 | --- | --- |
-| `list_accounts` | `{}` |
-| `list_orders` | `{"account":"personal","purchaseWindow":{"from":"2026-09-01","to":"2026-12-31"}}` |
-| `get_order` | `{"account":"personal","orderId":"111-1111111-1111111"}` |
-| `find_refunds` | `{"account":"personal","refundWindow":{"from":"2026-12-01","to":"2026-12-31"},"purchaseWindow":{"from":"2026-09-01","to":"2026-12-31"}}` |
+| `list_accounts` | Enrolled aliases. |
+| `list_orders` | Orders in a purchase-date window, with item titles, ASINs and quantities. |
+| `get_order` | Shipments, items, sellers, prices and charge totals for one order. It never returns addresses or card numbers. |
+| `list_transactions` | Payment history in a date window: amounts, status, order numbers and card name, without card digits. |
+| `find_refunds` | Refunds by issue date, optionally filtered by amount. |
 
-Pass the returned `nextCursor` as `cursor` with the same filters. A populated `retryCursor` identifies a batch with an unavailable order detail page. Restart the query if the server restarted or the cursor expired. The December refund in the fixture belongs to a September order.
+Results are paginated. To get the next page, pass back `nextCursor` with the same arguments. Cursors expire after 10 minutes.
 
-Profiles and account bindings live under `~/Library/Application Support/Amazon MCP Fixtures` by default. Set `AMAZON_FIXTURE_HOME` for both setup and the server to use a different directory. To reset synthetic state, stop the server and setup browsers before removing that fixture directory. The directory must contain only synthetic sessions.
+The server only reads. It visits order history, order details, payment history and your profile in headless Chrome with JavaScript turned off. Its only POST request is the one Amazon's payment-history page uses to load older transactions.
 
-Run `npm run typecheck` and `npm test` to exercise the Chrome profile and MCP subprocess flows. The tests start their own fixture servers on ephemeral loopback ports.
+## Development
 
-## Amazon.com US live mode
+Without `AMAZON_MCP_MODE=us`, the server runs against a synthetic fixture site, so you can test it without an Amazon account:
 
-Run `npm run setup:us -- personal` to open the dedicated Chrome profile. Sign in directly in Chrome if prompted. Setup verifies Your Orders and binds the alias to a local hash of the account’s own Amazon profile ID. It closes Chrome automatically. To verify a previously enrolled account after reopening Chrome, run `npm run setup:us -- personal --check`.
+```sh
+npm run fixture             # keep running
+npm run setup -- personal   # in another terminal, choose "Account one"
+```
 
-In your MCP client, set `AMAZON_MCP_MODE=us` for the Node process running `src/server.ts`. Reads run in headless Chrome with JavaScript off; setup opens a visible window.
-
-| Tool | Example arguments | Returns |
-| --- | --- | --- |
-| `list_accounts` | `{}` | Enrolled aliases. |
-| `list_orders` | `{"account":"personal","purchaseWindow":{"from":"2026-01-01","to":"2026-12-31"}}` | Orders by purchase date with item titles, ASINs and quantities. Whole Foods orders list no items. |
-| `get_order` | `{"account":"personal","orderId":"111-1111111-1111111"}` | Shipments with status, items with seller and unit price, and charge lines including grand and refund totals. Never the address or card. |
-| `list_transactions` | `{"account":"personal","paymentWindow":{"from":"2026-11-01","to":"2026-11-30"}}` | Payment history by charge date: signed cents (charges negative), status, order numbers, merchant and card name, never card digits. |
-| `find_refunds` | `{"account":"personal","refundWindow":{"from":"2026-01-01","to":"2026-12-31"}}` | Refunds from payment history by issue date, optionally filtered by `amountMinor`. |
-
-Pass `nextCursor` back with the same arguments to continue; cursors expire after 10 minutes. `list_orders` names the year and page checked, and a page can have no matching orders while still returning a continuation. The payment-history tools scan up to 200 transactions per call and report `coverage.completeForWindow`.
-
-Older payment history loads through one `POST` to Amazon's `get-transactions` endpoint, built from the tokens on the transactions page. That is the only non-GET request live mode makes. Page navigation is limited to order history, order details for a single valid order ID, payment history and the account's own profile.
-
-### Remote access
-
-`AMAZON_MCP_MODE=us AMAZON_MCP_ACCOUNT=personal node src/server.ts --http` serves one account over Streamable HTTP at `http://127.0.0.1:4318/mcp`, for a tunnel such as Cloudflare Tunnel to expose. Requests need `Authorization: Bearer <key>`, where the key is 64 hex characters in `~/Library/Application Support/Amazon Account MCP/connector-token` with mode `600`. Create it with `(umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)`.
-
-To add another account, run setup with a new alias, for example `npm run setup:us -- work`. The server sends these steps to the client as MCP instructions, so Claude can explain them when asked.
-
-`node src/server.ts --http` serves claude.ai only the aliases listed in `AMAZON_MCP_ACCOUNTS`, comma-separated, such as `personal,work`. A single `AMAZON_MCP_ACCOUNT` still works. After enrolling a new account, add its alias to that variable and restart the server.
-
-Live Chrome data is stored separately at `~/Library/Application Support/Amazon Account MCP/<alias>`. Quit any Chrome instance already using that profile before setup. If the tool reports `sign_in_required`, run setup for the same alias again.
+Run checks with `npm run typecheck` and `npm test`.
