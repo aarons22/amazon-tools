@@ -55,23 +55,7 @@ Claude Desktop can install the server as an extension instead. Build it with `np
 
 ### Remote: claude.ai, Claude mobile or Codex on another machine
 
-In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp`. Every request must carry an access key. Put a Cloudflare Tunnel in front of it to reach it from the internet.
-
-**Create the access key** (64 hex characters, readable only by you):
-
-```sh
-(umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)
-```
-
-**Start the server** on the Mac that holds the Chrome profiles:
-
-```sh
-AMAZON_MCP_MODE=us node src/server.ts --http
-```
-
-Anyone with the connector key can use every enrolled account. To add an account, run `npm run setup:us -- <alias>` on the Mac. As soon as setup succeeds, the account appears in `list_accounts` without a server restart or client reconnect.
-
-If you are upgrading an existing server, remove `AMAZON_MCP_ACCOUNTS` (or `AMAZON_MCP_ACCOUNT`) from its launch configuration and restart it once to load the new code.
+In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp` behind a Cloudflare Tunnel. Cloudflare Access protects the hostname: clients sign in through Access with OAuth, and the server accepts only requests that carry a valid Access JWT (`Cf-Access-Jwt-Assertion`) for its application. There is no shared key.
 
 **Expose it with Cloudflare Tunnel:**
 
@@ -96,29 +80,51 @@ ingress:
   - service: http_status:404
 ```
 
-The second rule exposes only the connector icon, which clients like claude.ai show next to the tools.
-
 Start it with `cloudflared tunnel --config ~/.cloudflared/amazon-mcp.yml run`.
 
-**Add the connector** using the URL `https://amazon-mcp.example.com/mcp` and the header `Authorization: Bearer <access key>`:
+**Protect it with Cloudflare Access:**
 
-- **claude.ai:** go to **Settings → Connectors → Add custom connector** and enter the URL and access key.
-- **Codex:** add the following to `~/.codex/config.toml`, and set `AMAZON_MCP_TOKEN` to the key in your environment:
+1. Create a self-hosted Access application for the whole hostname (`amazon-mcp.example.com`, not just `/mcp`, so Access can serve the OAuth discovery documents under `/.well-known/`).
+2. Attach an Allow policy that includes only your email.
+3. Under **Advanced settings**, turn on **Managed OAuth** with dynamic client registration. Allow localhost and loopback clients (Codex, Claude Code) and add `https://claude.ai/api/mcp/auth_callback` and `https://claude.com/api/mcp/auth_callback` as allowed redirect URIs. A 15-minute access token with a 2-week grant session means you sign in about every two weeks.
+4. Copy the application's **Application Audience (AUD) tag**.
+
+**Start the server** on the Mac that holds the Chrome profiles:
+
+```sh
+AMAZON_MCP_MODE=us \
+AMAZON_MCP_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com \
+AMAZON_MCP_ACCESS_AUD=<aud tag> \
+node src/server.ts --http
+```
+
+Anyone who passes your Access policy can use every enrolled account. To add an account, run `npm run setup:us -- <alias>` on the Mac. As soon as setup succeeds, the account appears in `list_accounts` without a server restart or client reconnect.
+
+**Add the connector** using the URL `https://amazon-mcp.example.com/mcp`. Each client opens a browser to sign in with Cloudflare Access:
+
+- **claude.ai:** go to **Settings → Connectors → Add custom connector**, enter the URL, and leave authentication on OAuth.
+- **Codex:** add the server, then sign in:
 
   ```toml
   [mcp_servers.amazon]
   url = "https://amazon-mcp.example.com/mcp"
-  bearer_token_env_var = "AMAZON_MCP_TOKEN"
   ```
 
-- **Claude Code:** run
-  `claude mcp add --transport http amazon https://amazon-mcp.example.com/mcp --header "Authorization: Bearer $AMAZON_MCP_TOKEN"`
+  ```sh
+  codex mcp login amazon
+  ```
+
+  Adding the server in the Codex app's **Connect to a custom MCP** form doesn't start the sign-in. Run `codex mcp login amazon`, or use the server's sign-in action in **Settings → MCPs**. Codex keeps the OAuth token itself, so no headers or token files are needed. `codex mcp list` shows `OAuth` once you are signed in, and `codex mcp logout amazon` signs out.
+
+- **Claude Code:** run `claude mcp add --transport http amazon https://amazon-mcp.example.com/mcp`, then authenticate with `/mcp`.
 
 Tips:
 
-- Only route `/mcp` through the tunnel, as the config above does. The server itself accepts only `/mcp`, and it rejects browser requests from any origin other than claude.ai or claude.com.
-- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Set `AMAZON_MCP_MODE` to `us` in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
-- To revoke access, replace the key in `connector-token`, then restart the server.
+- Only route `/mcp` and the icons through the tunnel, as the config above does. The server rejects browser requests from any origin other than claude.ai or claude.com.
+- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Put the `AMAZON_MCP_*` variables in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
+- To revoke access, change the Access policy or revoke the user's sessions in Cloudflare Zero Trust.
+- A client that is signed in but gets `401 Cloudflare Access sign-in required` from the server is reaching it without a valid Access JWT. Check that the `AMAZON_MCP_ACCESS_AUD` value matches the Access application's AUD tag. Requests sent straight to `127.0.0.1:4318` are always rejected.
+- The icons sit behind Access too, so clients that load them without signing in may not show them. The server also includes its icon when a client connects.
 - The Mac must be awake for remote requests to work.
 
 ## Tools

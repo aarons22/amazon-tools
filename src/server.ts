@@ -192,7 +192,7 @@ try {
   if (!live) settings();
   if (process.argv[2] === '--http') {
     if (!live) throw new ReadError('invalid_mode');
-    await startHttp(usRoot, createServer);
+    await startHttp(createServer);
   } else {
     const lifetime = new AbortController();
     const server = createServer(lifetime.signal);

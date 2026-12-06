@@ -1,9 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { accessVerifier } from './access.ts';
 
 const allowedOrigins = new Set(['https://claude.ai', 'https://claude.com']);
 const assets = new URL('../assets/', import.meta.url);
@@ -19,13 +18,12 @@ function failure(response: ServerResponse, status: number, message: string) {
   response.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
-export async function startHttp(root: string, createMcp: (signal: AbortSignal) => McpServer) {
-  const tokenPath = join(root, 'connector-token');
-  const secretFile = await lstat(tokenPath);
-  if (!secretFile.isFile() || (secretFile.mode & 0o077)) throw new Error('unsafe_token_file');
-  const token = (await readFile(tokenPath, 'utf8')).trim();
-  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('invalid_token_file');
-  const expected = Buffer.from('Bearer ' + token);
+export async function startHttp(createMcp: (signal: AbortSignal) => McpServer) {
+  const teamDomain = process.env.AMAZON_MCP_ACCESS_TEAM_DOMAIN ?? '';
+  const audience = process.env.AMAZON_MCP_ACCESS_AUD ?? '';
+  if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(teamDomain)) throw new Error('invalid_access_team_domain');
+  if (!/^[a-f0-9]{64}$/.test(audience)) throw new Error('invalid_access_audience');
+  const verifyAccess = accessVerifier({ teamDomain, audience });
 
   const icons = new Map(await Promise.all(Object.entries(iconFiles).map(async ([path, [file, type]]) =>
     [path, { type, body: await readFile(new URL(file, assets)) }] as const)));
@@ -41,10 +39,9 @@ export async function startHttp(root: string, createMcp: (signal: AbortSignal) =
     if (request.headers.origin && !allowedOrigins.has(request.headers.origin)) {
       return failure(response, 403, 'Origin is not allowed');
     }
-    const supplied = Buffer.from(request.headers.authorization ?? '');
-    if (supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
-      response.setHeader('WWW-Authenticate', 'Bearer');
-      return failure(response, 401, 'Connector key required');
+    const assertion = request.headers['cf-access-jwt-assertion'];
+    if (!await verifyAccess(typeof assertion === 'string' ? assertion : undefined)) {
+      return failure(response, 401, 'Cloudflare Access sign-in required');
     }
     if (request.method !== 'POST') {
       response.setHeader('Allow', 'POST');
