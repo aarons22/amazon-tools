@@ -63,13 +63,15 @@ In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp`. Every request m
 (umask 077; openssl rand -hex 32 > ~/Library/Application\ Support/Amazon\ Account\ MCP/connector-token)
 ```
 
-**Start the server** and list the aliases it may serve, separated by commas:
+**Start the server** on the Mac that holds the Chrome profiles:
 
 ```sh
-AMAZON_MCP_MODE=us AMAZON_MCP_ACCOUNTS=personal,work node src/server.ts --http
+AMAZON_MCP_MODE=us node src/server.ts --http
 ```
 
-Aliases not on this list are refused, even if they are enrolled. After you enroll a new account, add its alias here and restart the server.
+Anyone with the connector key can use every enrolled account. To add an account, run `npm run setup:us -- <alias>` on the Mac. As soon as setup succeeds, the account appears in `list_accounts` without a server restart or client reconnect.
+
+If you are upgrading an existing server, remove `AMAZON_MCP_ACCOUNTS` (or `AMAZON_MCP_ACCOUNT`) from its launch configuration and restart it once to load the new code.
 
 **Expose it with Cloudflare Tunnel:**
 
@@ -115,7 +117,7 @@ Start it with `cloudflared tunnel --config ~/.cloudflared/amazon-mcp.yml run`.
 Tips:
 
 - Only route `/mcp` through the tunnel, as the config above does. The server itself accepts only `/mcp`, and it rejects browser requests from any origin other than claude.ai or claude.com.
-- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Put `AMAZON_MCP_MODE` and `AMAZON_MCP_ACCOUNTS` in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
+- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Set `AMAZON_MCP_MODE` to `us` in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
 - To revoke access, replace the key in `connector-token`, then restart the server.
 - The Mac must be awake for remote requests to work.
 
