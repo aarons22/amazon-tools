@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
 import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
-import { aliasPattern, listAccounts, orderPattern, readAs, ReadError, settings } from './profile.ts';
+import { account as readAccount, aliasPattern, listAccounts, orderPattern, readAs, removeAccount, ReadError, settings } from './profile.ts';
 
 const mode = process.env.AMAZON_MCP_MODE ?? 'fixture';
 const live = mode === 'us';
@@ -43,8 +43,20 @@ const hints: Record<string, string> = {
   profile_busy: 'Another read or a setup window is using this account\'s Chrome profile. Try again once it finishes.',
 };
 
-function instructions() {
+function instructions(setupUrl?: string) {
+  const accountSelection = [
+    'Before calling remove_account, name the account and ask the user to explicitly confirm removal. This deletes the saved Chrome profile from this service.',
+    'Call list_accounts before an account-specific request. If exactly one account is enrolled, select it automatically.',
+    'If multiple accounts are enrolled and the user has not specified one, ask which account to use. If the user requests all accounts, present results separately for each account.',
+    'Use displayName (usually the saved email hint) in questions and result headings when available. Fall back to the nickname if no displayName is available, and if display names are identical, distinguish choices by their position in the account list. Use the alias field as the account argument in tool calls.',
+  ];
+  if (setupUrl) return [
+    ...accountSelection,
+    `If no accounts are listed, direct the user to ${setupUrl} to click Connect Amazon and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
+    `To refresh an expired session, send the user to the same setup page and ask them to sign in to the same Amazon account. Never ask for an Amazon password in chat.`,
+  ].join('\n');
   return [
+    ...accountSelection,
     `Each Amazon account is enrolled under a short alias, such as "personal", on the Mac that runs this server. You cannot enroll accounts through these tools.`,
     `To add an account: in a terminal on that Mac, in the amazon-tools project directory, run \`${setupCommand}\` with a new lowercase alias. A Chrome window opens; the person signs in to Amazon there, never in chat. Setup verifies Your Orders and closes Chrome.`,
     `To refresh an expired session (error sign_in_required), run the same setup command with the existing alias. Never ask for an Amazon password in chat.`,
@@ -52,15 +64,19 @@ function instructions() {
   ].join('\n');
 }
 
-async function respond(work: () => Promise<Record<string, unknown>>) {
+async function toolResult(work: () => Promise<Record<string, unknown>>, setupUrl?: string) {
   try {
     const data = await work();
     return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
   } catch (error) {
+    const hint = error instanceof ReadError && setupUrl &&
+      (error.message === 'sign_in_required' || error.message === 'account_not_enrolled')
+      ? `Open ${setupUrl} and sign in to the same Amazon account in the browser.`
+      : error instanceof ReadError ? hints[error.message] : undefined;
     return {
       isError: true,
       content: [{ type: 'text' as const, text: error instanceof ReadError
-        ? error.message + (hints[error.message] ? ': ' + hints[error.message] : '')
+        ? error.message + (hint ? ': ' + hint : '')
         : 'read_failed' }],
     };
   }
@@ -68,23 +84,52 @@ async function respond(work: () => Promise<Record<string, unknown>>) {
 
 const icon = 'data:image/png;base64,' + readFileSync(new URL('../assets/icon.png', import.meta.url)).toString('base64');
 
-function createServer(lifetime: AbortSignal) {
+function createServer(lifetime: AbortSignal, setupUrl?: string, profileRoot?: string) {
+  const root = live ? profileRoot ?? usRoot : profileRoot;
+  const respond = (work: () => Promise<Record<string, unknown>>) => toolResult(work, setupUrl);
   const server = new McpServer(
     {
       name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0',
       icons: [{ src: icon, mimeType: 'image/png', sizes: ['256x256'] }],
     },
-    { instructions: instructions() },
+    { instructions: instructions(setupUrl) },
   );
   const operationSignal = (signal: AbortSignal) =>
     AbortSignal.any([signal, lifetime, AbortSignal.timeout(30_000)]);
 
   server.registerTool('list_accounts', {
-    description: 'List enrolled account aliases. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
+    description: 'List enrolled accounts with nicknames (aliases) and optional email display names. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
     inputSchema: z.strictObject({}),
-  }, () => respond(async () => ({
-    accounts: (await listAccounts(live ? usRoot : undefined)).map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' })),
-  })));
+  }, () => respond(async () => {
+    const accounts = await Promise.all((await listAccounts(root)).map(async (alias, index) => {
+      const displayName = (await readAccount(alias, root))?.emailHint
+        ?? (live && /^account-[a-f0-9]{24}$/.test(alias) ? `Amazon account ${index + 1}` : undefined);
+      return {
+        alias,
+        marketplace: live ? 'amazon-us' : 'synthetic-us',
+        ...(displayName ? { displayName } : {}),
+      };
+    }));
+    if (accounts.length) return { accounts };
+    return {
+      accounts,
+      message: setupUrl
+        ? `No Amazon accounts are enrolled. Open ${setupUrl} and click Connect Amazon. Then ask again.`
+        : `No accounts are enrolled. On the server, run ${setupCommand} to enroll an account.`,
+      ...(setupUrl ? { setupUrl } : {}),
+    };
+  }));
+
+  if (live) {
+    server.registerTool('remove_account', {
+      description: 'Remove one Amazon account from this connector and delete its saved Chrome profile. Ask the user to explicitly confirm before calling this tool.',
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      inputSchema: z.strictObject({ account, confirmed: z.literal(true) }),
+    }, input => respond(async () => {
+      if (!await removeAccount(input.account, profileRoot ?? usRoot)) throw new ReadError('unknown_account');
+      return { removed: true };
+    }));
+  }
 
   server.registerTool('list_orders', {
     description: live
@@ -92,12 +137,12 @@ function createServer(lifetime: AbortSignal) {
       : 'Read one page of orders by purchase date.', annotations,
     inputSchema: z.strictObject({ account, purchaseWindow: window, cursor }),
   }, (input, { signal }) => respond(async () => {
-    const scope = JSON.stringify(['orders', input.account, input.purchaseWindow.from, input.purchaseWindow.to]);
+    const scope = JSON.stringify([root, 'orders', input.account, input.purchaseWindow.from, input.purchaseWindow.to]);
     const { offset, year } = position(input.cursor, scope);
     if (live) {
       const calendarYear = year ?? Number(input.purchaseWindow.to.slice(0, 4));
       const result = await withUsAccount(input.account, operationSignal(signal), page =>
-        usOrdersPage(page, input.purchaseWindow, calendarYear, offset));
+        usOrdersPage(page, input.purchaseWindow, calendarYear, offset), root);
       return {
         orders: result.orders, nextCursor: continuation(scope, result.next?.offset ?? null, result.next?.year),
         coverage: {
@@ -119,7 +164,7 @@ function createServer(lifetime: AbortSignal) {
       annotations,
       inputSchema: z.strictObject({ account, orderId: z.string().regex(orderPattern) }),
     }, (input, { signal }) => respond(async () => {
-      return withUsAccount(input.account, operationSignal(signal), page => usOrderDetail(page, input.orderId));
+      return withUsAccount(input.account, operationSignal(signal), page => usOrderDetail(page, input.orderId), root);
     }));
 
     server.registerTool('list_transactions', {
@@ -127,11 +172,11 @@ function createServer(lifetime: AbortSignal) {
       annotations,
       inputSchema: z.strictObject({ account, paymentWindow: window, cursor }),
     }, (input, { signal }) => respond(async () => {
-      const scope = JSON.stringify(['us-transactions', input.account, input.paymentWindow.from, input.paymentWindow.to]);
+      const scope = JSON.stringify([root, 'us-transactions', input.account, input.paymentWindow.from, input.paymentWindow.to]);
       const { key } = position(input.cursor, scope);
       if (input.cursor && !key) throw new ReadError('invalid_cursor');
       const result = await withUsAccount(input.account, operationSignal(signal), page =>
-        usTransactionsPage(page, input.paymentWindow, key ?? null));
+        usTransactionsPage(page, input.paymentWindow, key ?? null), root);
       return {
         transactions: result.transactions.map(({ isRefund: _, ...row }) => row),
         nextCursor: result.nextKey === null ? null : continuation(scope, 0, undefined, result.nextKey),
@@ -146,11 +191,11 @@ function createServer(lifetime: AbortSignal) {
         account, refundWindow: window, amountMinor: z.number().int().positive().optional(), cursor,
       }),
     }, (input, { signal }) => respond(async () => {
-      const scope = JSON.stringify(['us-refunds', input.account, input.refundWindow.from, input.refundWindow.to, input.amountMinor]);
+      const scope = JSON.stringify([root, 'us-refunds', input.account, input.refundWindow.from, input.refundWindow.to, input.amountMinor]);
       const { key } = position(input.cursor, scope);
       if (input.cursor && !key) throw new ReadError('invalid_cursor');
       const result = await withUsAccount(input.account, operationSignal(signal), page =>
-        usRefundsPage(page, input.refundWindow, input.amountMinor, key ?? null));
+        usRefundsPage(page, input.refundWindow, input.amountMinor, key ?? null), root);
       return {
         refunds: result.refunds,
         nextCursor: result.nextKey === null ? null : continuation(scope, 0, undefined, result.nextKey),
@@ -173,7 +218,7 @@ function createServer(lifetime: AbortSignal) {
       }),
     }, (input, { signal }) => respond(async () => {
       const purchaseWindow = input.purchaseWindow ?? input.refundWindow;
-      const scope = JSON.stringify(['refunds', input.account, purchaseWindow.from, purchaseWindow.to,
+      const scope = JSON.stringify([root, 'refunds', input.account, purchaseWindow.from, purchaseWindow.to,
         input.refundWindow.from, input.refundWindow.to, input.amountMinor, input.currency]);
       const { offset } = position(input.cursor, scope);
       const result = await readAs(input.account, operationSignal(signal), page =>

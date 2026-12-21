@@ -1,4 +1,14 @@
-import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { createHash, createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+
+import { join } from 'node:path';
+
+export type AccessIdentity = { issuer: string; subject: string; email: string };
+
+export function accessProfileRoot(base: string, user: AccessIdentity, legacyOwnerEmail?: string) {
+  if (legacyOwnerEmail && user.email.toLowerCase() === legacyOwnerEmail.toLowerCase()) return base;
+  const key = createHash('sha256').update(JSON.stringify([user.issuer, user.subject])).digest('hex');
+  return join(base, '.users', key);
+}
 
 type Jwks = { keys: (JsonWebKey & { kid?: string })[] };
 
@@ -30,27 +40,32 @@ export function accessVerifier(options: {
     return keys.get(kid);
   }
 
-  return async function verifyAccess(token: string | undefined): Promise<boolean> {
+  return async function verifyAccess(token: string | undefined): Promise<AccessIdentity | undefined> {
     try {
       const parts = token?.split('.');
-      if (!parts || parts.length !== 3) return false;
+      if (!parts || parts.length !== 3) return undefined;
       const [header, payload, signature] = parts;
       const head = JSON.parse(Buffer.from(header, 'base64url').toString());
-      if (head.alg !== 'RS256' || typeof head.kid !== 'string') return false;
+      if (head.alg !== 'RS256' || typeof head.kid !== 'string') return undefined;
       const publicKey = await key(head.kid);
-      if (!publicKey) return false;
+      if (!publicKey) return undefined;
       const signed = verify('RSA-SHA256', Buffer.from(header + '.' + payload), publicKey,
         Buffer.from(signature, 'base64url'));
-      if (!signed) return false;
+      if (!signed) return undefined;
       const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
       const seconds = now() / 1000;
       const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-      return claims.iss === issuer
+      if (claims.iss === issuer
         && audiences.includes(options.audience)
         && typeof claims.exp === 'number' && claims.exp > seconds
-        && (claims.nbf === undefined || claims.nbf <= seconds + 60);
+        && (claims.nbf === undefined || (typeof claims.nbf === 'number' && claims.nbf <= seconds + 60))
+        && typeof claims.sub === 'string' && claims.sub.length > 0
+        && typeof claims.email === 'string' && claims.email.length > 0) {
+        return { issuer, subject: claims.sub, email: claims.email };
+      }
+      return undefined;
     } catch {
-      return false;
+      return undefined;
     }
   };
 }

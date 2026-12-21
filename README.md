@@ -26,6 +26,20 @@ npm run setup:us -- personal
 A Chrome window opens. Sign in to Amazon there. Setup checks that Your Orders loads, saves the profile and closes Chrome. To add another account, run setup with a new alias (for example `npm run setup:us -- work`) and sign in with that account.
 
 - **Session expired?** If a tool returns `sign_in_required`, run the same command again with the same alias.
+To try remote setup from another computer with SSH access to the MCP host,
+run this on that computer and leave the SSH session open.
+
+```sh
+ssh -L 127.0.0.1:4318:127.0.0.1:4318 your-mcp-host
+npm run setup:us -- personal --remote
+```
+
+Run the second command from the project directory in the SSH session. Open
+the temporary link printed in that terminal in a browser on your computer.
+Click inside the remote Chrome view to sign in and complete any MFA prompt.
+The link closes when Your Orders loads or the three-minute setup window ends.
+Check the terminal for the enrollment result. Keep the link private.
+
 - **Check an account:** `npm run setup:us -- personal --check`
 - Quit any Chrome window already using that profile before you run setup.
 - Profiles are stored in `~/Library/Application Support/Amazon Account MCP/<alias>`.
@@ -98,7 +112,41 @@ AMAZON_MCP_ACCESS_AUD=<aud tag> \
 node src/server.ts --http
 ```
 
-Anyone who passes your Access policy can use every enrolled account. To add an account, run `npm run setup:us -- <alias>` on the Mac. As soon as setup succeeds, the account appears in `list_accounts` without a server restart or client reconnect.
+#### Browser enrollment on the MCP hostname
+
+Open `https://amazon-mcp.aaronsapp.dev/setup`, sign in through Cloudflare Access,
+and click **Connect Amazon**. Sign in to the same Amazon account to renew its session.
+Complete the Amazon sign-in in the remote Chrome view and wait for the
+enrollment result.
+
+To enable the route, create a separate self-hosted Access application covering
+both `amazon-mcp.aaronsapp.dev/setup` and `amazon-mcp.aaronsapp.dev/setup/*`.
+Give it an Allow policy for the specific administrator identity and use
+standard browser sign-in. Keep the existing hostname-wide MCP Access
+application and Managed OAuth configuration for discovery and `/mcp`.
+
+Add this ingress rule before the tunnel's fallback rule:
+
+```yaml
+  - hostname: amazon-mcp.aaronsapp.dev
+    path: ^/setup(/.*)?$
+    service: http://127.0.0.1:4318
+```
+
+Set `AMAZON_MCP_SETUP_ORIGIN=https://amazon-mcp.aaronsapp.dev` and
+`AMAZON_MCP_SETUP_ACCESS_AUD` to the setup application's audience tag when
+starting the US HTTP server. The setup audience must differ from the MCP
+audience. Restart the server and tunnel after changing their configuration.
+
+Remote profiles are scoped to the signed-in Cloudflare Access user across
+`/setup` and `/mcp`. Both Access applications must allow a user for that
+person to enroll and use accounts. To make existing local profiles available
+to their owner remotely, set `AMAZON_MCP_LEGACY_OWNER_EMAIL` to the owner's
+verified Cloudflare Access email. Other users start with an empty profile
+directory. Local CLI setup uses the local profile directory.
+
+Use the `remove_account` MCP tool to remove one account after the user
+confirms. It deletes the saved session from this service.
 
 **Add the connector** using the URL `https://amazon-mcp.example.com/mcp`. Each client opens a browser to sign in with Cloudflare Access:
 

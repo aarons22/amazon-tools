@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import type { Page } from 'playwright';
 import { test } from 'node:test';
 import { enroll, listAccounts, readAs, visit, withProfile } from '../src/profile.ts';
+import { withRemoteSetup } from '../src/remote-setup.ts';
 import { fixture } from './fixture.ts';
 
 test('persistent profiles isolate accounts and reject overlapping profile access', { timeout: 45_000 }, async () => {
@@ -33,7 +34,45 @@ test('persistent profiles isolate accounts and reject overlapping profile access
       headless: true, onLoginReady: async () => assert.fail('Existing session prompted for sign-in'),
     });
     await enroll('second', signal, {
-      headless: true, onLoginReady: async page => page.getByRole('button', { name: 'Account two' }).click(),
+      headless: true, onLoginReady: async page => {
+        const link = Promise.withResolvers<string>();
+        const remote = withRemoteSetup(page, () => page.locator('main[data-sign-in="complete"]').waitFor(), 0, link.resolve);
+        const url = new URL(await Promise.race([link.promise, remote.then(() => { throw new Error('Setup ended early'); })]));
+        const headers = { Authorization: 'Bearer ' + url.hash.slice(1) };
+        assert.equal((await fetch(url.origin + '/frame')).status, 403);
+        const frame = await fetch(url.origin + '/frame', { headers });
+        assert.equal(frame.status, 200);
+        assert.equal(frame.headers.get('content-type'), 'image/jpeg');
+        await frame.arrayBuffer();
+        await page.evaluate(() => {
+          const input = document.createElement('input');
+          input.id = 'paste-check';
+          document.body.prepend(input);
+          input.focus();
+        });
+        const pasted = 'synthetic text with café and 🔑';
+        const paste = await fetch(url.origin + '/input', {
+          method: 'POST',
+          headers: { ...headers, Origin: url.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: pasted }),
+        });
+        assert.equal(paste.status, 204);
+        assert.equal(await page.locator('#paste-check').inputValue(), pasted);
+        const bounds = await page.getByRole('button', { name: 'Account two' }).boundingBox();
+        const viewport = page.viewportSize();
+        assert(bounds && viewport);
+        const response = await fetch(url.origin + '/input', {
+          method: 'POST',
+          headers: { ...headers, Origin: url.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            x: (bounds.x + bounds.width / 2) / viewport.width,
+            y: (bounds.y + bounds.height / 2) / viewport.height,
+          }),
+        });
+        assert([204, 409].includes(response.status));
+        await remote;
+        await assert.rejects(fetch(url.origin + '/frame', { headers }));
+      },
     });
     assert.deepEqual(await listAccounts(), ['first', 'second']);
     await readAs('first', signal, async page => {
