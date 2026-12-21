@@ -300,7 +300,7 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
       if (framePending) return end(res, 429);
       framePending = true;
       try {
-        const frame = await page.screenshot({ type: 'jpeg', quality: 75, timeout: 3_000 });
+        const frame = await page.screenshot({ type: 'jpeg', quality: 75, caret: 'initial', timeout: 3_000 });
         if (!active()) return end(res, 409);
         res.setHeader('Content-Type', 'image/jpeg');
         return res.end(frame);
