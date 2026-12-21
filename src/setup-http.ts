@@ -58,7 +58,7 @@ export function setupHttp(
         current.browser = remoteBrowser(page, origin, () => Boolean(current.browser));
         return () => { current.browser = undefined; };
       }).then(
-        () => { current.message = 'Amazon account connected.'; },
+        () => { current.message = `Amazon account connected. You can close this tab and ask your MCP client to list recent Amazon orders for ${alias}.`; },
         () => { current.message = 'Amazon account could not be verified. Reload this page to try again.'; },
       ).finally(() => {
         current.browser = undefined;

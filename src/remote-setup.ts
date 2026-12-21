@@ -54,6 +54,7 @@ async function refresh() {
     const response = await fetch(base + '/frame', {headers: authorization()});
     if (response.status === 202) {
       status.textContent = previous ? 'Verifying your Amazon account…' : 'Starting Chrome and opening Amazon…';
+      screen.hidden = true;
       screen.removeAttribute('src');
       setTimeout(refresh, 500);
       return;
@@ -61,6 +62,7 @@ async function refresh() {
     if (response.status === 409 && base && response.headers.get('Content-Type')?.includes('application/json')) {
       const result = await response.json();
       status.textContent = result.message;
+      screen.hidden = true;
       screen.removeAttribute('src');
       if (previous) URL.revokeObjectURL(previous);
       sessionStorage.removeItem(storageKey);
@@ -88,6 +90,7 @@ async function refresh() {
     }
     const next = URL.createObjectURL(await response.blob());
     screen.src = next;
+    screen.hidden = false;
     if (base && !previous) status.textContent = 'Click inside the remote browser to type or paste.';
     if (previous) URL.revokeObjectURL(previous);
     previous = next;
@@ -141,11 +144,11 @@ const html = (base: string) => `<!doctype html><html lang="en"><meta charset="ut
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Amazon account setup</title>
 <style>body{font:16px system-ui;max-width:1200px;margin:24px auto;padding:0 16px}
-img{display:block;max-width:100%;border:1px solid #888}img:focus{outline:2px solid #1769aa}</style>
+img:not([hidden]){display:block;max-width:100%;border:1px solid #888}img:focus{outline:2px solid #1769aa}</style>
 <h1>Amazon account setup</h1>
 <form hidden><label>Account alias <input name="alias" required pattern="[a-z][a-z0-9\\-]{0,39}" value="personal"></label> <button>Connect Amazon</button></form>
 <p aria-live="polite"></p>
-<img tabindex="0" alt="Remote sign-in browser"><script src="${base}/setup.js" defer></script></html>`;
+<img hidden tabindex="0" alt="Remote sign-in browser"><script src="${base}/setup.js" defer></script></html>`;
 
 const keys = new Set(['Tab', 'Enter', 'Backspace', 'Delete', 'Escape', 'ArrowLeft', 'ArrowRight',
   'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);

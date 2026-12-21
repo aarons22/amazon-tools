@@ -47,7 +47,7 @@ test('setup requires independent Access authorization and an enrollment session'
     enrollment.resolve();
     const result = await frame(enrolled);
     assert.equal(result.status, 409);
-    assert.deepEqual(await result.json(), { message: 'Amazon account connected.' });
+    assert.deepEqual(await result.json(), { message: 'Amazon account connected. You can close this tab and ask your MCP client to list recent Amazon orders for personal.' });
   } finally {
     enrollment.resolve();
     controller.abort();
