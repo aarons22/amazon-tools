@@ -21,6 +21,9 @@ window.addEventListener('pageshow', syncConnectButton);
 syncConnectButton();
 const signIn = document.querySelector('#sign-in');
 const status = document.querySelector('#setup-status');
+const keyboard = document.querySelector('#remote-keyboard');
+const keyboardButton = document.querySelector('#open-keyboard');
+const touch = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
 form.hidden = !base || Boolean(token);
 signIn.hidden = !token;
 form.addEventListener('submit', async event => {
@@ -29,9 +32,16 @@ form.addEventListener('submit', async event => {
   submitting = true;
   syncConnectButton();
   try {
+    const main = document.querySelector('main');
+    const padding = parseFloat(getComputedStyle(main).paddingInlineStart);
     const response = await fetch(base + '/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({acknowledged: form.elements.acknowledged.checked}),
+      body: JSON.stringify({
+        acknowledged: acknowledgment.checked,
+        width: Math.round(main.clientWidth - 2 * padding),
+        height: Math.round(window.innerHeight * .82),
+        mobile: touch,
+      }),
       redirect: 'manual',
     });
     if (!response.ok) {
@@ -111,7 +121,10 @@ async function refresh() {
     const next = URL.createObjectURL(await response.blob());
     screen.src = next;
     screen.hidden = false;
-    if (base && !previous) status.textContent = 'Click inside the remote browser to type or paste.';
+    if (!previous) keyboardButton.hidden = !touch;
+    if (!previous) status.textContent = touch
+      ? 'Tap a field in Amazon, then tap Open keyboard to enter text.'
+      : 'Click inside the remote browser to type or paste.';
     if (previous) URL.revokeObjectURL(previous);
     previous = next;
   } catch {
@@ -134,16 +147,48 @@ function input(event) {
 }
 screen.addEventListener('click', event => {
   const rect = screen.getBoundingClientRect();
-  input({x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height});
-  screen.focus();
+  input({x: (event.clientX - rect.left - screen.clientLeft) / screen.clientWidth,
+    y: (event.clientY - rect.top - screen.clientTop) / screen.clientHeight});
+  if (!touch) screen.focus();
 });
+keyboardButton.addEventListener('click', () => {
+  keyboard.focus({preventScroll: true});
+});
+keyboard.addEventListener('beforeinput', event => {
+  if (event.inputType === 'insertCompositionText') return;
+  if (event.inputType === 'deleteContentBackward') {
+    event.preventDefault();
+    input({key: 'Backspace'});
+  } else if (event.inputType === 'insertLineBreak') {
+    event.preventDefault();
+    input({key: 'Enter'});
+  }
+});
+keyboard.addEventListener('input', event => {
+  if (event.isComposing) return;
+  if (keyboard.value) input({text: keyboard.value.slice(0, ${maxPasteLength})});
+  keyboard.value = '';
+});
+let touchStart;
+screen.addEventListener('touchstart', event => {
+  if (event.touches.length === 1) touchStart = event.touches[0].clientY;
+}, {passive: true});
+screen.addEventListener('touchend', event => {
+  if (touchStart === undefined) return;
+  const distance = touchStart - event.changedTouches[0].clientY;
+  touchStart = undefined;
+  if (Math.abs(distance) < 12) return;
+  event.preventDefault();
+  input({scroll: Math.max(-600, Math.min(600, distance * 1.5))});
+}, {passive: false});
+screen.addEventListener('touchcancel', () => { touchStart = undefined; });
 screen.addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   event.preventDefault();
   input({key: event.key, shift: event.shiftKey});
 });
 document.addEventListener('paste', event => {
-  if (!token || !running || document.activeElement !== screen) return;
+  if (!token || !running || document.activeElement !== screen && document.activeElement !== keyboard) return;
   const text = event.clipboardData?.getData('text/plain');
   if (!text) return;
   event.preventDefault();
@@ -189,7 +234,9 @@ button:disabled { opacity: .65; cursor: not-allowed; }
 #setup-status { margin-block: 1rem; }
 #setup-status:not(:empty) { padding: .75rem 1rem; border: 1px solid #a9c8de; border-radius: .5rem; background: #e8f1f8; }
 #sign-in { margin-block-start: 1.5rem; }
-img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; border-radius: .5rem; }
+img:not([hidden]) { display: block; width: 100%; touch-action: none; border: 1px solid #8192a5; border-radius: .5rem; }
+#remote-keyboard { position: fixed; inset: auto auto 0 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; }
+#open-keyboard { margin-block: .5rem; }
 </style>
 <main>
   <header>
@@ -219,7 +266,9 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
   <p id="setup-status" role="status"></p>
   <section id="sign-in" hidden aria-labelledby="sign-in-heading">
     <h2 id="sign-in-heading">Sign in to Amazon</h2>
-    <p class="hint">Enter credentials and any verification code in the remote browser below. Chrome will keep the signed-in session on the host.</p>
+    <p class="hint">Enter your credentials and any verification code in the remote browser below.</p>
+    <button id="open-keyboard" type="button" hidden>Open keyboard</button>
+    <textarea id="remote-keyboard" tabindex="-1" aria-label="Type into the selected Amazon field" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
   </section>
 </main>
 <script src="${base}/setup.js" defer></script></html>`;
@@ -242,7 +291,7 @@ export function serveRemoteSetupPage(path: string, base: string, res: ServerResp
 
 export const end = (res: ServerResponse, status: number) => { res.statusCode = status; res.end(); };
 
-export function remoteBrowser(page: Page, origin: string, active: () => boolean) {
+export function remoteBrowser(page: Page, origin: string, active: () => boolean, touch = false) {
   let inputPending = false;
   let framePending = false;
   return async (path: string, req: IncomingMessage, res: ServerResponse) => {
@@ -286,7 +335,10 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean)
         event.x >= 0 && event.x < 1 && event.y >= 0 && event.y < 1) {
         const viewport = page.viewportSize();
         if (!viewport) return end(res, 409);
-        await page.mouse.click(event.x * viewport.width, event.y * viewport.height);
+        const x = event.x * viewport.width;
+        const y = event.y * viewport.height;
+        if (touch) await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
       } else {
         return end(res, 400);
       }

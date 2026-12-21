@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Page, Route } from 'playwright';
+import { devices, type Page, type Route } from 'playwright';
 import { account, ReadError, profileDirectory, withChromeProfile } from '../profile.ts';
 import { parseUsOrderHistory } from './us-order-history.ts';
 import { parseUsOrderDetail } from './us-order-detail.ts';
@@ -17,14 +17,21 @@ export const usRoot = join(homedir(), 'Library', 'Application Support', 'Amazon 
 export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
+export type SetupViewport = { width: number; height: number; mobile: boolean };
+
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly, root = usRoot,
+  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly, root = usRoot, viewport?: SetupViewport,
 ) {
   return withChromeProfile(root, alias, signal, {
     headless,
     javaScriptEnabled: !readOnly,
     acceptDownloads: false,
-    userAgent: agent,
+    userAgent: viewport?.mobile ? devices['Pixel 7'].userAgent + ' ' + agent : agent,
+    ...(viewport && {
+      viewport: { width: viewport.width, height: viewport.height },
+      isMobile: viewport.mobile,
+      hasTouch: viewport.mobile,
+    }),
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
   }, async (context, close, directory) => run(await context.newPage(), close, directory),
   async () => profileDirectory(root, alias, await account(alias, root)));
@@ -42,6 +49,22 @@ export async function waitForUsOrders(page: Page, timeout: number) {
   if (await gate.first().isVisible()) throw new ReadError('access_blocked');
   const url = new URL(page.url());
   if (url.origin !== origin || !orderPaths.has(url.pathname)) throw new ReadError('unexpected_page');
+}
+
+export async function waitForMobileSignIn(page: Page, timeout: number) {
+  await page.waitForURL(url => url.origin === origin && orderPaths.has(url.pathname),
+    { timeout, waitUntil: 'domcontentloaded' });
+}
+
+export async function desktopVerificationPage(page: Page) {
+  const desktop = await page.context().newPage();
+  const session = await page.context().newCDPSession(desktop);
+  await session.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+  });
+  await session.send('Network.setUserAgentOverride', { userAgent: agent });
+  await openUsOrders(desktop);
+  return desktop;
 }
 
 export function isUsReadUrl(url: URL) {

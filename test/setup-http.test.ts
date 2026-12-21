@@ -27,8 +27,9 @@ test('setup requires independent Access authorization and an enrollment session'
       }
       return undefined;
     }, controller.signal, user => '/profiles/' + user.subject,
-      async root => {
+      async (root, _signal, _show, viewport) => {
         assert.equal(root, '/profiles/setup-assertion');
+        assert.deepEqual(viewport, { width: 350, height: 700, mobile: true });
         await enrollment.promise;
       });
     const access = { 'Cf-Access-Jwt-Assertion': 'setup-assertion' };
@@ -43,7 +44,7 @@ test('setup requires independent Access authorization and an enrollment session'
     const start = (source: string, acknowledged = true) => fetch(origin + '/setup/start', {
       method: 'POST',
       headers: { ...access, Origin: source, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ acknowledged }),
+      body: JSON.stringify({ acknowledged, width: 350, height: 700, mobile: true }),
     });
     assert.equal((await start('https://other.example')).status, 403);
     assert.equal((await start(origin, false)).status, 400);
