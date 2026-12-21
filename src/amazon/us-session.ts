@@ -18,7 +18,7 @@ export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page) => Promise<T>, readOnly = false, headless = readOnly,
+  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>) => Promise<T>, readOnly = false, headless = readOnly,
 ) {
   return withChromeProfile(usRoot, alias, signal, {
     headless,
@@ -26,7 +26,7 @@ export function withUsSession<T>(
     acceptDownloads: false,
     userAgent: agent,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
-  }, async context => run(await context.newPage()));
+  }, async (context, close) => run(await context.newPage(), close));
 }
 
 export async function openUsOrders(page: Page) {

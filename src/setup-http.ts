@@ -1,13 +1,14 @@
+import { saveUsEnrollment } from './amazon/us-enrollment.ts';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { accessVerifier } from './access.ts';
-import { openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
+import { openUsOrders, usIdentity, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
-import { aliasPattern, saveAccount } from './profile.ts';
+import { aliasPattern } from './profile.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
 async function enrollRemote(alias: string, signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void) {
-  await withUsSession(alias, signal, async page => {
+  await withUsSession(alias, signal, async (page, closeChrome) => {
     await openUsOrders(page);
     const hide = show(page);
     try {
@@ -18,7 +19,7 @@ async function enrollRemote(alias: string, signal: AbortSignal, show: (page: Par
     await parseUsOrderHistory(page);
     const identity = await usIdentity(page);
     signal.throwIfAborted();
-    await saveAccount(alias, identity, usRoot);
+    await saveUsEnrollment(alias, identity, signal, closeChrome);
   }, false, true);
 }
 

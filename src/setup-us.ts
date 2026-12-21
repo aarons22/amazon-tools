@@ -1,7 +1,8 @@
+import { saveUsEnrollment } from './amazon/us-enrollment.ts';
 import { withRemoteSetup } from './remote-setup.ts';
 import { openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
-import { account, ReadError, saveAccount } from './profile.ts';
+import { account, ReadError } from './profile.ts';
 
 const controller = new AbortController();
 const alias = process.argv[2] ?? '';
@@ -11,7 +12,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => controller.abort());
 }
 try {
-  await withUsSession(alias, controller.signal, async page => {
+  await withUsSession(alias, controller.signal, async (page, closeChrome) => {
     await openUsOrders(page);
     if (check && new URL(page.url()).pathname.startsWith('/ap/')) throw new ReadError('sign_in_required');
     if (!check && !remote) console.error('Sign in directly in Chrome. Setup finishes after verifying Your Orders.');
@@ -29,7 +30,7 @@ try {
       if (!enrolled) throw new ReadError('account_not_enrolled');
       if (enrolled.identity !== identity) throw new ReadError('account_mismatch');
     } else {
-      await saveAccount(alias, identity, usRoot);
+      await saveUsEnrollment(alias, identity, controller.signal, closeChrome);
     }
   }, false, remote);
   console.error(check ? 'Amazon US account verified.' : 'Amazon US account enrolled.');

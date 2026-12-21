@@ -8,7 +8,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 export const aliasPattern = /^[a-z][a-z0-9-]{0,39}$/;
 export const orderPattern = /^\d{3}-\d{7}-\d{7}$/;
 
-type Account = { identity: string };
+type Account = { identity: string; emailHint?: string };
 export class ReadError extends Error {}
 
 export function settings() {
@@ -43,7 +43,7 @@ export function permitted(path: string, method: string, setup: boolean) {
 export async function withChromeProfile<T>(
   root: string, alias: string, signal: AbortSignal,
   options: Parameters<typeof chromium.launchPersistentContext>[1],
-  run: (context: BrowserContext) => Promise<T>,
+  run: (context: BrowserContext, close: () => Promise<void>) => Promise<T>,
 ) {
   if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -71,7 +71,7 @@ export async function withChromeProfile<T>(
     context.setDefaultNavigationTimeout(5_000);
     signal.addEventListener('abort', abort, { once: true });
     signal.throwIfAborted();
-    return await run(context);
+    return await run(context, close);
   } finally {
     signal.removeEventListener('abort', abort);
     try {
@@ -186,14 +186,14 @@ export async function enroll(
 }
 
 // Callers hold the profile lock while checking and writing its binding.
-export async function saveAccount(alias: string, identity: string, root: string) {
+export async function saveAccount(alias: string, identity: string, root: string, emailHint?: string) {
   const existing = await account(alias, root);
   if (existing && existing.identity !== identity) throw new ReadError('account_mismatch');
-  if (existing) return;
+  if (existing && (!emailHint || existing.emailHint === emailHint)) return;
   const path = accountPath(alias, root);
   const temp = path + '.' + randomUUID();
   try {
-    await writeFile(temp, JSON.stringify({ identity }), { mode: 0o600, flag: 'wx' });
+    await writeFile(temp, JSON.stringify({ identity, emailHint }), { mode: 0o600, flag: 'wx' });
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
