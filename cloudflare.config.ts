@@ -5,6 +5,7 @@ const name = 'amazon-mcp-hosting-pilot';
 const pilot = defineContainer({
   name,
   schedulingPolicy: 'durable-object',
+  observability: { enabled: true, logs: { enabled: true } },
   images: { base: { dockerfile: './Dockerfile' } },
 });
 
@@ -15,6 +16,7 @@ export default defineConfig({
     compatibilityDate: '2026-12-21',
     compatibilityFlags: ['nodejs_compat'],
     workersDev: false,
+    observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
     previewUrls: false,
     domains: ['amazon-mcp-preview.aaronsapp.dev'],
     env: {

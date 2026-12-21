@@ -38,7 +38,7 @@ export default {
     if (!await (setup ? verifiers.setup : verifiers.mcp)(assertion)) {
       return new Response('Cloudflare Access sign-in required', { status: 401 });
     }
-    const container = env.AMAZON_CONTAINER.getByName('pilot');
+    const container = env.AMAZON_CONTAINER.getByName('pilot-frame-v2');
     if (pathname === pilotPath && request.method === 'GET') {
       return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -83,7 +83,14 @@ export class AmazonContainer extends DurableObject<Env> {
       url.protocol = 'http:';
       const forwarded = new Request(url, request);
       forwarded.headers.set('Host', this.env.AMAZON_HOST);
-      return await this.ctx.container!.getTcpPort(port).fetch(forwarded);
+      const response = await this.ctx.container!.getTcpPort(port).fetch(forwarded);
+      if (url.pathname === '/setup/frame' && response.status >= 400 && response.status !== 409 && response.status !== 429) {
+        console.warn('Pilot setup frame HTTP status', response.status);
+      }
+      return response;
+    } catch {
+      console.error('Pilot request failed before receiving a container response');
+      return new Response('Pilot container temporarily unavailable', { status: 503 });
     } finally {
       this.active--;
     }

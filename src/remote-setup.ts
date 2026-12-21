@@ -76,10 +76,11 @@ screen.alt = 'Remote Amazon browser';
 signIn.append(screen);
 let previous;
 let running = true;
+let frameFailures = 0;
 const authorization = () => base ? {'X-Setup-Session': token} : {Authorization: 'Bearer ' + token};
 async function refresh() {
   try {
-    const response = await fetch(base + '/frame', {headers: authorization()});
+    const response = await fetch(base + '/frame', {headers: authorization(), redirect: 'manual'});
     if (response.status === 202) {
       status.textContent = previous ? 'Verifying your Amazon account…' : 'Starting Chrome and opening Amazon…';
       screen.hidden = true;
@@ -102,6 +103,11 @@ async function refresh() {
       setTimeout(refresh, 500);
       return;
     }
+    if (base && response.status >= 500 && ++frameFailures <= 5) {
+      status.textContent = 'Waiting for the remote browser to respond…';
+      setTimeout(refresh, 750);
+      return;
+    }
     if (!response.ok) {
       if (base && response.status === 403) {
         sessionStorage.removeItem(storageKey);
@@ -112,12 +118,20 @@ async function refresh() {
         status.textContent = 'The previous enrollment ended. Click Connect Amazon to start again.';
         return;
       }
-      status.textContent = response.status === 409
-        ? 'Setup is finishing. Check the host terminal for the result.'
-        : 'This setup link is unavailable.';
+      status.textContent = response.type === 'opaqueredirect' || response.status === 401
+        ? 'Cloudflare Access needs you to sign in again. Reload this page.'
+        : response.status === 409
+          ? 'Setup is finishing. Check the host terminal for the result.'
+          : 'The remote browser could not display a frame (HTTP ' + response.status + '). Reload this page to retry.';
       running = false;
       return;
     }
+    if (!response.headers.get('Content-Type')?.startsWith('image/jpeg')) {
+      status.textContent = 'The browser stream returned an unexpected response. Reload this page to retry.';
+      running = false;
+      return;
+    }
+    frameFailures = 0;
     const next = URL.createObjectURL(await response.blob());
     screen.src = next;
     screen.hidden = false;
@@ -300,10 +314,18 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
       if (framePending) return end(res, 429);
       framePending = true;
       try {
-        const frame = await page.screenshot({ type: 'jpeg', quality: 75, caret: 'initial', timeout: 3_000 });
+        const frame = await page.screenshot({ type: 'jpeg', quality: 75, caret: 'initial', timeout: 8_000 });
         if (!active()) return end(res, 409);
         res.setHeader('Content-Type', 'image/jpeg');
         return res.end(frame);
+      } catch (error) {
+        if (!active()) return end(res, 409);
+        if (process.env.AMAZON_MCP_PILOT === '1') {
+          console.warn(error instanceof Error && error.name === 'TimeoutError'
+            ? 'Pilot browser frame timed out'
+            : 'Pilot browser frame failed');
+        }
+        return end(res, 503);
       } finally {
         framePending = false;
       }
