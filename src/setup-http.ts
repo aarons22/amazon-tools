@@ -1,26 +1,34 @@
-import { saveUsEnrollment } from './amazon/us-enrollment.ts';
+import { connectUsProfile } from './amazon/us-enrollment.ts';
 import { randomBytes } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { accessVerifier } from './access.ts';
-import { openUsOrders, usIdentity, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
+import { openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
-import { aliasPattern } from './profile.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
-async function enrollRemote(alias: string, signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void) {
-  await withUsSession(alias, signal, async (page, closeChrome) => {
-    await openUsOrders(page);
-    const hide = show(page);
-    try {
-      await waitForUsOrders(page, 180_000);
-    } finally {
-      hide();
-    }
-    await parseUsOrderHistory(page);
-    const identity = await usIdentity(page);
-    signal.throwIfAborted();
-    await saveUsEnrollment(alias, identity, signal, closeChrome);
-  }, false, true);
+async function enrollRemote(signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void) {
+  const profile = 'account-' + randomBytes(12).toString('hex');
+  let connected = false;
+  try {
+    await withUsSession(profile, signal, async (page, closeChrome, directory) => {
+      await openUsOrders(page);
+      const hide = show(page);
+      try {
+        await waitForUsOrders(page, 180_000);
+      } finally {
+        hide();
+      }
+      await parseUsOrderHistory(page);
+      const identity = await usIdentity(page);
+      await closeChrome();
+      await connectUsProfile(profile, identity, directory, signal);
+      connected = true;
+    }, false, true);
+  } finally {
+    if (!connected) await rm(join(usRoot, profile), { recursive: true, force: true });
+  }
 }
 
 export function setupHttp(
@@ -49,17 +57,17 @@ export function setupHttp(
         body += chunk.toString();
         if (body.length > 512) return end(response, 413);
       }
-      const { alias, acknowledged } = JSON.parse(body) ?? {};
-      if (acknowledged !== true || typeof alias !== 'string' || !aliasPattern.test(alias)) return end(response, 400);
+      const { acknowledged } = JSON.parse(body) ?? {};
+      if (acknowledged !== true) return end(response, 400);
       if (shutdown.aborted || (session && !session.message)) return end(response, 409);
       const current: NonNullable<typeof session> = { token: randomBytes(32).toString('base64url') };
       session = current;
       const signal = AbortSignal.any([shutdown, AbortSignal.timeout(210_000)]);
-      void enroll(alias, signal, page => {
+      void enroll(signal, page => {
         current.browser = remoteBrowser(page, origin, () => Boolean(current.browser));
         return () => { current.browser = undefined; };
       }).then(
-        () => { current.message = `Amazon account connected. You can close this tab and ask your MCP client to list recent Amazon orders for ${alias}.`; },
+        () => { current.message = `Amazon account connected. You can close this tab and ask your MCP client to list your recent Amazon orders.`; },
         () => { current.message = 'Amazon account could not be verified. Reload this page to try again.'; },
       ).finally(() => {
         current.browser = undefined;

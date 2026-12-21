@@ -47,12 +47,12 @@ function instructions(setupUrl?: string) {
   const accountSelection = [
     'Call list_accounts before an account-specific request. If exactly one account is enrolled, select it automatically.',
     'If multiple accounts are enrolled and the user has not specified one, ask which account to use. If the user requests all accounts, present results separately for each account.',
-    'Use displayName (the saved email hint) in questions and result headings when available. Fall back to the nickname if no displayName is available, and include nicknames to distinguish duplicate display names. Use the alias field as the account argument in tool calls.',
+    'Use displayName (usually the saved email hint) in questions and result headings when available. Fall back to the nickname if no displayName is available, and if display names are identical, distinguish choices by their position in the account list. Use the alias field as the account argument in tool calls.',
   ];
   if (setupUrl) return [
     ...accountSelection,
-    `If no accounts are listed, direct the user to ${setupUrl} to choose a nickname, click Connect Amazon, and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
-    `To refresh an expired session, send the user to the same setup page and ask them to use the existing nickname. Never ask for an Amazon password in chat.`,
+    `If no accounts are listed, direct the user to ${setupUrl} to click Connect Amazon and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
+    `To refresh an expired session, send the user to the same setup page and ask them to sign in to the same Amazon account. Never ask for an Amazon password in chat.`,
   ].join('\n');
   return [
     ...accountSelection,
@@ -70,7 +70,7 @@ async function toolResult(work: () => Promise<Record<string, unknown>>, setupUrl
   } catch (error) {
     const hint = error instanceof ReadError && setupUrl &&
       (error.message === 'sign_in_required' || error.message === 'account_not_enrolled')
-      ? `Open ${setupUrl}, use the same nickname, and complete Amazon sign-in in the browser.`
+      ? `Open ${setupUrl} and sign in to the same Amazon account in the browser.`
       : error instanceof ReadError ? hints[error.message] : undefined;
     return {
       isError: true,
@@ -100,8 +100,9 @@ function createServer(lifetime: AbortSignal, setupUrl?: string) {
     inputSchema: z.strictObject({}),
   }, () => respond(async () => {
     const root = live ? usRoot : undefined;
-    const accounts = await Promise.all((await listAccounts(root)).map(async alias => {
-      const displayName = (await readAccount(alias, root))?.emailHint;
+    const accounts = await Promise.all((await listAccounts(root)).map(async (alias, index) => {
+      const displayName = (await readAccount(alias, root))?.emailHint
+        ?? (live && /^account-[a-f0-9]{24}$/.test(alias) ? `Amazon account ${index + 1}` : undefined);
       return {
         alias,
         marketplace: live ? 'amazon-us' : 'synthetic-us',
@@ -112,7 +113,7 @@ function createServer(lifetime: AbortSignal, setupUrl?: string) {
     return {
       accounts,
       message: setupUrl
-        ? `No Amazon accounts are enrolled. Open ${setupUrl}, choose a nickname, and click Connect Amazon. Then ask again.`
+        ? `No Amazon accounts are enrolled. Open ${setupUrl} and click Connect Amazon. Then ask again.`
         : `No accounts are enrolled. On the server, run ${setupCommand} to enroll an account.`,
       ...(setupUrl ? { setupUrl } : {}),
     };

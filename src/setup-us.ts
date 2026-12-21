@@ -12,7 +12,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => controller.abort());
 }
 try {
-  await withUsSession(alias, controller.signal, async (page, closeChrome) => {
+  await withUsSession(alias, controller.signal, async (page, closeChrome, directory) => {
     await openUsOrders(page);
     if (check && new URL(page.url()).pathname.startsWith('/ap/')) throw new ReadError('sign_in_required');
     if (!check && !remote) console.error('Sign in directly in Chrome. Setup finishes after verifying Your Orders.');
@@ -30,7 +30,7 @@ try {
       if (!enrolled) throw new ReadError('account_not_enrolled');
       if (enrolled.identity !== identity) throw new ReadError('account_mismatch');
     } else {
-      await saveUsEnrollment(alias, identity, controller.signal, closeChrome);
+      await saveUsEnrollment(alias, identity, controller.signal, closeChrome, directory);
     }
   }, false, remote);
   console.error(check ? 'Amazon US account verified.' : 'Amazon US account enrolled.');

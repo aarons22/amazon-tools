@@ -8,7 +8,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 export const aliasPattern = /^[a-z][a-z0-9-]{0,39}$/;
 export const orderPattern = /^\d{3}-\d{7}-\d{7}$/;
 
-type Account = { identity: string; emailHint?: string };
+type Account = { identity: string; emailHint?: string; profile?: string };
 export class ReadError extends Error {}
 
 export function settings() {
@@ -40,46 +40,63 @@ export function permitted(path: string, method: string, setup: boolean) {
     (path.startsWith('/orders/') && orderPattern.test(path.slice(8)));
 }
 
-export async function withChromeProfile<T>(
-  root: string, alias: string, signal: AbortSignal,
-  options: Parameters<typeof chromium.launchPersistentContext>[1],
-  run: (context: BrowserContext, close: () => Promise<void>) => Promise<T>,
-) {
+export async function withAccountLock<T>(root: string, alias: string, run: () => Promise<T>) {
   if (!aliasPattern.test(alias)) throw new ReadError('invalid_account');
   await mkdir(root, { recursive: true, mode: 0o700 });
   const owner = await unlockable(join(root, alias + '.lock'));
   if (!owner) throw new ReadError('profile_busy');
-  let slot;
-  let context: BrowserContext | undefined;
-  let closing: Promise<void> | undefined;
-  const close = () => closing ??= context?.close() ?? Promise.resolve();
-  const abort = () => void close().catch(() => {});
   try {
-    for (const index of [0, 1]) {
-      slot = await unlockable(join(root, 'browser-' + index + '.slot'));
-      if (slot) break;
-    }
-    if (!slot) throw new ReadError('browser_capacity');
-    signal.throwIfAborted();
-    const directory = join(root, alias);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    context = await chromium.launchPersistentContext(directory, {
-      channel: 'chrome', timeout: 15_000, serviceWorkers: 'block',
-      userAgent: 'Agent/AmazonAccountMCP', ...options,
-    });
-    context.setDefaultTimeout(5_000);
-    context.setDefaultNavigationTimeout(5_000);
-    signal.addEventListener('abort', abort, { once: true });
-    signal.throwIfAborted();
-    return await run(context, close);
+    return await run();
   } finally {
-    signal.removeEventListener('abort', abort);
-    try {
-      if (context) await close();
-    } finally {
-      try { await slot?.close(); } finally { await owner.close(); }
-    }
+    await owner.close();
   }
+}
+
+export function profileDirectory(root: string, alias: string, enrolled?: Account) {
+  const profile = enrolled?.profile ?? alias;
+  if (!aliasPattern.test(profile)) throw new ReadError('invalid_account');
+  return join(root, profile);
+}
+
+export async function withChromeProfile<T>(
+  root: string, alias: string, signal: AbortSignal,
+  options: Parameters<typeof chromium.launchPersistentContext>[1],
+  run: (context: BrowserContext, close: () => Promise<void>, directory: string) => Promise<T>,
+  resolveDirectory = async () => profileDirectory(root, alias),
+) {
+  return withAccountLock(root, alias, async () => {
+    let slot;
+    let context: BrowserContext | undefined;
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= context?.close() ?? Promise.resolve();
+    const abort = () => void close().catch(() => {});
+    try {
+      for (const index of [0, 1]) {
+        slot = await unlockable(join(root, 'browser-' + index + '.slot'));
+        if (slot) break;
+      }
+      if (!slot) throw new ReadError('browser_capacity');
+      signal.throwIfAborted();
+      const directory = await resolveDirectory();
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      context = await chromium.launchPersistentContext(directory, {
+        channel: 'chrome', timeout: 15_000, serviceWorkers: 'block',
+        userAgent: 'Agent/AmazonAccountMCP', ...options,
+      });
+      context.setDefaultTimeout(5_000);
+      context.setDefaultNavigationTimeout(5_000);
+      signal.addEventListener('abort', abort, { once: true });
+      signal.throwIfAborted();
+      return await run(context, close, directory);
+    } finally {
+      signal.removeEventListener('abort', abort);
+      try {
+        if (context) await close();
+      } finally {
+        await slot?.close();
+      }
+    }
+  });
 }
 
 export async function withProfile<T>(
@@ -186,14 +203,15 @@ export async function enroll(
 }
 
 // Callers hold the profile lock while checking and writing its binding.
-export async function saveAccount(alias: string, identity: string, root: string, emailHint?: string) {
+export async function saveAccount(alias: string, identity: string, root: string, emailHint?: string, profile?: string) {
   const existing = await account(alias, root);
   if (existing && existing.identity !== identity) throw new ReadError('account_mismatch');
-  if (existing && (!emailHint || existing.emailHint === emailHint)) return;
+  const next = { identity, emailHint: emailHint ?? existing?.emailHint, profile: profile ?? existing?.profile };
+  if (existing && existing.emailHint === next.emailHint && existing.profile === next.profile) return;
   const path = accountPath(alias, root);
   const temp = path + '.' + randomUUID();
   try {
-    await writeFile(temp, JSON.stringify({ identity, emailHint }), { mode: 0o600, flag: 'wx' });
+    await writeFile(temp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });

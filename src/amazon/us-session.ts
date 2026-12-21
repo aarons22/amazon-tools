@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Page, Route } from 'playwright';
-import { account, ReadError, withChromeProfile } from '../profile.ts';
+import { account, ReadError, profileDirectory, withChromeProfile } from '../profile.ts';
 import { parseUsOrderHistory } from './us-order-history.ts';
 import { parseUsOrderDetail } from './us-order-detail.ts';
 import { fetchTransactionsAfter, parseTransactionsPage, transactionsPath, type Transaction } from './us-transactions.ts';
@@ -18,7 +18,7 @@ export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>) => Promise<T>, readOnly = false, headless = readOnly,
+  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly,
 ) {
   return withChromeProfile(usRoot, alias, signal, {
     headless,
@@ -26,7 +26,8 @@ export function withUsSession<T>(
     acceptDownloads: false,
     userAgent: agent,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
-  }, async (context, close) => run(await context.newPage(), close));
+  }, async (context, close, directory) => run(await context.newPage(), close, directory),
+  async () => profileDirectory(usRoot, alias, await account(alias, usRoot)));
 }
 
 export async function openUsOrders(page: Page) {

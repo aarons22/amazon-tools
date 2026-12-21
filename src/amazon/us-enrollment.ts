@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { saveAccount } from '../profile.ts';
+import { account, listAccounts, saveAccount, withAccountLock } from '../profile.ts';
 import { usRoot } from './us-session.ts';
 
 export async function chromeEmailHint(profileDirectory: string) {
@@ -27,10 +27,29 @@ export async function chromeEmailHint(profileDirectory: string) {
 }
 
 export async function saveUsEnrollment(
-  alias: string, identity: string, signal: AbortSignal, closeChrome: () => Promise<void>,
+  alias: string, identity: string, signal: AbortSignal, closeChrome: () => Promise<void>, directory: string,
 ) {
   await closeChrome();
-  const emailHint = await chromeEmailHint(join(usRoot, alias));
+  const emailHint = await chromeEmailHint(directory);
   signal.throwIfAborted();
   await saveAccount(alias, identity, usRoot, emailHint);
+}
+
+
+export async function connectUsProfile(
+  profile: string, identity: string, directory: string, signal: AbortSignal, root = usRoot,
+) {
+  const emailHint = await chromeEmailHint(directory);
+  // Serialize identity matching across enrollment attempts. The caller owns the new profile lock.
+  return withAccountLock(join(root, '.locks'), 'enrollment-index', async () => {
+    for (const alias of await listAccounts(root)) {
+      if ((await account(alias, root))?.identity !== identity) continue;
+      return withAccountLock(root, alias, async () => {
+        signal.throwIfAborted();
+        await saveAccount(alias, identity, root, emailHint, profile);
+      });
+    }
+    signal.throwIfAborted();
+    await saveAccount(profile, identity, root, emailHint);
+  });
 }

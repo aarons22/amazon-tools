@@ -31,12 +31,12 @@ form.addEventListener('submit', async event => {
   try {
     const response = await fetch(base + '/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({alias: form.elements.nickname.value, acknowledged: form.elements.acknowledged.checked}),
+      body: JSON.stringify({acknowledged: form.elements.acknowledged.checked}),
       redirect: 'manual',
     });
     if (!response.ok) {
       const messages = {
-        400: 'Check the account nickname and confirm you understand the session risk.',
+        400: 'Confirm you understand the session risk.',
         401: 'Your setup authorization expired. Reload this page to sign in again.',
         403: 'The setup request was rejected (403). Reload the setup page and try again.',
         409: 'An enrollment is already running. Return to its tab or try again in about three minutes.',
@@ -179,9 +179,7 @@ ul { margin: .65rem 0 0; padding-inline-start: 1.25rem; }
 li + li { margin-top: .25rem; }
 code { font-size: .84em; color: #354b65; overflow-wrap: anywhere; }
 .notice { margin-block: 1rem; padding: 1rem 1.25rem; background: #fff4db; border: 1px solid #dfc185; border-radius: .75rem; }
-.nickname-label { display: block; font-weight: 650; }
 input, button { font: inherit; }
-input[name="nickname"] { display: block; margin-block: .35rem; width: min(100%, 22rem); border: 1px solid #8192a5; padding: .65rem .8rem; border-radius: .45rem; background: #fff; color: inherit; }
 .confirm { display: flex; gap: .65rem; align-items: baseline; margin-block: 1rem; }
 .confirm input { width: 1rem; height: 1rem; flex: 0 0 auto; accent-color: #174d78; }
 button { padding: .7rem 1.15rem; border: 0; border-radius: .5rem; color: #fff; background: #174d78; font-weight: 650; cursor: pointer; }
@@ -202,7 +200,7 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
     <section class="scope" aria-labelledby="scope-heading">
       <h2 id="scope-heading">What the connector can read</h2>
       <ul>
-        <li>Enrolled account nicknames <code>list_accounts</code></li>
+        <li>Enrolled accounts <code>list_accounts</code></li>
         <li>Order history <code>list_orders</code></li>
         <li>Order details and shipment status <code>get_order</code></li>
         <li>Payment history <code>list_transactions</code></li>
@@ -215,10 +213,6 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
       <p>Chrome saves a signed-in Amazon session on the host. If Chrome remembers one email from sign-in, the service saves it as an unverified hint and shares it with your MCP client as the account display name. Anyone who gains access to that session could use it for broader access to your account, including actions beyond the connector’s read-only tools.</p>
       <p>This service is provided as-is, without warranties. Use it at your own risk. To the extent permitted by law, the operator disclaims liability for losses arising from your use of the service.</p>
     </section>
-    <label class="nickname-label">Account nickname
-      <input name="nickname" required pattern="[a-z][a-z0-9\\-]{0,39}" autocomplete="off" aria-describedby="nickname-hint">
-    </label>
-    <p class="hint" id="nickname-hint">Use lowercase letters, numbers, or hyphens, starting with a letter. Reuse the same nickname to renew a connection.</p>
     <label class="confirm"><input type="checkbox" name="acknowledged" required> <span>I understand what the service reads and the risks of saving my Amazon session.</span></label>
     <button disabled>Connect Amazon</button>
   </form>
