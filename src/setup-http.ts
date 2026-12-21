@@ -17,7 +17,16 @@ function amazonPath(raw: string) {
   const url = URL.parse(raw);
   return url && /(^|\.)amazon\.com$/.test(url.hostname) ? url.hostname.split('.')[0] + url.pathname : undefined;
 }
-function watchPilotPage(page: Parameters<typeof remoteBrowser>[0]) {
+async function watchPilotPage(page: Parameters<typeof remoteBrowser>[0]) {
+  await page.context().addInitScript(() => {
+    const w = window as typeof window & { pilotSeen?: string[] };
+    w.pilotSeen = [];
+    for (const type of ['keydown', 'keyup', 'mousedown', 'pointerdown', 'click', 'submit']) {
+      window.addEventListener(type, event => {
+        setTimeout(() => w.pilotSeen!.push(type + (event.defaultPrevented ? '(prevented)' : '')), 0);
+      }, true);
+    }
+  });
   page.on('framenavigated', frame => {
     if (frame === page.mainFrame()) pilotEvent('nav ' + (amazonPath(frame.url()) ?? 'other'));
   });
@@ -48,7 +57,7 @@ async function enrollRemote(
   let connected = false;
   try {
     await withUsSession(profile, signal, async (page, closeChrome, directory) => {
-      if (process.env.AMAZON_MCP_PILOT === '1') watchPilotPage(page);
+      if (process.env.AMAZON_MCP_PILOT === '1') await watchPilotPage(page);
       await openUsOrders(page);
       const hide = show(page);
       try {

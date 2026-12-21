@@ -103,7 +103,7 @@ async function probePage(page: Page, observe: (event: string) => void, x?: numbe
             }, true);
           }
         }
-        const seen = w.pilotSeen.splice(0).join(',') || 'none';
+        const seen = w.pilotSeen.splice(0).filter(type => type !== 'beforeinput').join(',') || 'none';
         const field = document.activeElement instanceof HTMLInputElement ? document.activeElement.value.length : -1;
         const name = (el: Element | null) => el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
           (el.getAttribute('type') ? '[' + el.getAttribute('type') + ']' : '') : '-';
