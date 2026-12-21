@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { devices, type Page, type Route } from 'playwright';
 import { account, ReadError, profileDirectory, withChromeProfile } from '../profile.ts';
 import { parseUsOrderHistory } from './us-order-history.ts';
@@ -13,7 +13,9 @@ const origin = 'https://www.amazon.com';
 const orderPaths = new Set(['/your-orders/orders', '/gp/your-account/order-history']);
 const detailPath = '/gp/your-account/order-details';
 const profilePath = /^\/gp\/profile\/(amzn1\.account\.[A-Za-z0-9]+)\/?$/;
-export const usRoot = join(homedir(), 'Library', 'Application Support', 'Amazon Account MCP');
+export const usRoot = process.env.AMAZON_MCP_PROFILE_ROOT ??
+  join(homedir(), 'Library', 'Application Support', 'Amazon Account MCP');
+if (!isAbsolute(usRoot)) throw new Error('invalid_profile_root');
 export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 

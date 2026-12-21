@@ -80,7 +80,7 @@ export async function withChromeProfile<T>(
       const directory = await resolveDirectory();
       await mkdir(directory, { recursive: true, mode: 0o700 });
       context = await chromium.launchPersistentContext(directory, {
-        channel: 'chrome', timeout: 15_000, serviceWorkers: 'block',
+        channel: process.platform === 'linux' ? 'chromium' : 'chrome', timeout: 15_000, serviceWorkers: 'block',
         userAgent: 'Agent/AmazonAccountMCP', ...options,
       });
       context.setDefaultTimeout(5_000);

@@ -67,6 +67,21 @@ env = { AMAZON_MCP_MODE = "us" }
 
 Claude Desktop can install the server as an extension instead. Build it with `npm run package:claude`, then install `dist/amazon-account-mcp.mcpb` from **Settings → Extensions → Advanced settings → Install Extension**.
 
+### Linux container for the Cloudflare migration
+
+Build the Linux image with `docker build --platform linux/amd64 -t amazon-mcp .`.
+The image runs Node and Playwright Chromium as a non-root user and keeps its
+profile directory at `/var/lib/amazon-mcp`. For a local smoke test, pass the
+Access environment variables from the HTTP setup below, publish port 4318 to
+loopback, and attach a Docker volume at that directory. An unauthenticated
+request to `/mcp` should return HTTP 401.
+
+Cloudflare Containers use ephemeral local disks. The Docker volume verifies
+the Linux runtime locally. A Cloudflare pilot still needs a private staging
+hostname and a persistence test that signs in there, replaces the container,
+and reads orders through the restored profile. The cutover also needs to
+verify that a removed account cannot reappear from an older checkpoint.
+
 ### Remote: claude.ai, Claude mobile or Codex on another machine
 
 In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp` behind a Cloudflare Tunnel. Cloudflare Access protects the hostname: clients sign in through Access with OAuth, and the server accepts only requests that carry a valid Access JWT (`Cf-Access-Jwt-Assertion`) for its application. There is no shared key.
