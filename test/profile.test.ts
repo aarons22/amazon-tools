@@ -44,6 +44,20 @@ test('persistent profiles isolate accounts and reject overlapping profile access
         assert.equal(frame.status, 200);
         assert.equal(frame.headers.get('content-type'), 'image/jpeg');
         await frame.arrayBuffer();
+        await page.evaluate(() => {
+          const input = document.createElement('input');
+          input.id = 'paste-check';
+          document.body.prepend(input);
+          input.focus();
+        });
+        const pasted = 'synthetic text with café and 🔑';
+        const paste = await fetch(url.origin + '/input', {
+          method: 'POST',
+          headers: { ...headers, Origin: url.origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: pasted }),
+        });
+        assert.equal(paste.status, 204);
+        assert.equal(await page.locator('#paste-check').inputValue(), pasted);
         const bounds = await page.getByRole('button', { name: 'Account two' }).boundingBox();
         const viewport = page.viewportSize();
         assert(bounds && viewport);

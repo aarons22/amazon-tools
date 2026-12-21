@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { once } from 'node:events';
 import type { Page } from 'playwright';
 
+const maxPasteLength = 1024;
 const script = String.raw`
 let token = location.hash.slice(1);
 const base = location.pathname === '/setup' ? '/setup' : '';
@@ -63,7 +64,7 @@ async function refresh() {
     }
     const next = URL.createObjectURL(await response.blob());
     screen.src = next;
-    if (base) status.textContent = 'Click inside the remote browser to sign in.';
+    if (base && !previous) status.textContent = 'Click inside the remote browser to type or paste.';
     if (previous) URL.revokeObjectURL(previous);
     previous = next;
   } catch {
@@ -93,6 +94,17 @@ screen.addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   event.preventDefault();
   input({key: event.key, shift: event.shiftKey});
+});
+document.addEventListener('paste', event => {
+  if (!token || !running || document.activeElement !== screen) return;
+  const text = event.clipboardData?.getData('text/plain');
+  if (!text) return;
+  event.preventDefault();
+  if (text.length > ${maxPasteLength}) {
+    status.textContent = 'Paste up to ${maxPasteLength} characters at a time.';
+    return;
+  }
+  input({text});
 });
 screen.addEventListener('wheel', event => {
   event.preventDefault();
@@ -151,18 +163,22 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean)
     if (inputPending) return end(res, 429);
     inputPending = true;
     try {
-      let body = '';
+      const chunks: Buffer[] = [];
+      let bytes = 0;
       for await (const chunk of req) {
-        body += chunk.toString();
-        if (body.length > 512) return end(res, 413);
+        bytes += chunk.length;
+        if (bytes > 7_000) return end(res, 413);
+        chunks.push(chunk);
       }
-      const event = JSON.parse(body);
+      const event = JSON.parse(Buffer.concat(chunks).toString());
       if (!active()) return end(res, 409);
       if (!event || typeof event !== 'object') return end(res, 400);
       if (typeof event.key === 'string' && keys.has(event.key)) {
         await page.keyboard.press(event.shift === true ? 'Shift+' + event.key : event.key);
       } else if (typeof event.key === 'string' && [...event.key].length === 1) {
         await page.keyboard.insertText(event.key);
+      } else if (typeof event.text === 'string' && event.text.length > 0 && event.text.length <= maxPasteLength) {
+        await page.keyboard.insertText(event.text);
       } else if (Number.isFinite(event.scroll) && Math.abs(event.scroll) <= 600) {
         await page.mouse.wheel(0, event.scroll);
       } else if (Number.isFinite(event.x) && Number.isFinite(event.y) &&
