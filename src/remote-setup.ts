@@ -5,11 +5,12 @@ import type { Page } from 'playwright';
 
 const maxPasteLength = 1024;
 const script = String.raw`
-let token = location.hash.slice(1);
 const base = location.pathname === '/setup' ? '/setup' : '';
+const storageKey = 'amazon-setup-session';
+let token = base ? sessionStorage.getItem(storageKey) : location.hash.slice(1);
 history.replaceState(null, '', base || '/');
 const form = document.querySelector('form');
-form.hidden = !base;
+form.hidden = !base || Boolean(token);
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const button = form.querySelector('button');
@@ -18,14 +19,28 @@ form.addEventListener('submit', async event => {
     const response = await fetch(base + '/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({alias: form.elements.alias.value}),
+      redirect: 'manual',
     });
-    if (!response.ok) throw new Error();
+    if (!response.ok) {
+      const messages = {
+        400: 'Use a lowercase alias with letters, numbers, or hyphens.',
+        401: 'Your setup authorization expired. Reload this page to sign in again.',
+        403: 'The setup request was rejected (403). Reload the setup page and try again.',
+        409: 'An enrollment is already running. Return to its tab or try again in about three minutes.',
+      };
+      status.textContent = response.type === 'opaqueredirect'
+        ? 'Cloudflare Access requires sign-in. Reload this page and try again.'
+        : messages[response.status] || 'Could not start setup (HTTP ' + response.status + ').';
+      button.disabled = false;
+      return;
+    }
     token = (await response.json()).token;
+    sessionStorage.setItem(storageKey, token);
     form.hidden = true;
     status.textContent = 'Click inside the remote browser to sign in.';
     refresh();
   } catch {
-    status.textContent = 'Could not start setup. Another enrollment may be active.';
+    status.textContent = 'Could not reach setup. Reload this page and try again.';
     button.disabled = false;
   }
 });
@@ -48,6 +63,7 @@ async function refresh() {
       status.textContent = result.message;
       screen.removeAttribute('src');
       if (previous) URL.revokeObjectURL(previous);
+      sessionStorage.removeItem(storageKey);
       running = false;
       return;
     }
@@ -56,6 +72,14 @@ async function refresh() {
       return;
     }
     if (!response.ok) {
+      if (base && response.status === 403) {
+        sessionStorage.removeItem(storageKey);
+        token = null;
+        form.hidden = false;
+        form.querySelector('button').disabled = false;
+        status.textContent = 'The previous enrollment ended. Click Connect Amazon to start again.';
+        return;
+      }
       status.textContent = response.status === 409
         ? 'Setup is finishing. Check the host terminal for the result.'
         : 'This setup link is unavailable.';
