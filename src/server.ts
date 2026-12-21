@@ -43,7 +43,12 @@ const hints: Record<string, string> = {
   profile_busy: 'Another read or a setup window is using this account\'s Chrome profile. Try again once it finishes.',
 };
 
-function instructions() {
+function instructions(setupUrl?: string) {
+  if (setupUrl) return [
+    'Call list_accounts to find enrolled Amazon accounts before choosing an alias.',
+    `If no accounts are listed, direct the user to ${setupUrl} to choose an alias, click Connect Amazon, and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
+    `To refresh an expired session, send the user to the same setup page and ask them to use the existing alias. Never ask for an Amazon password in chat.`,
+  ].join('\n');
   return [
     `Each Amazon account is enrolled under a short alias, such as "personal", on the Mac that runs this server. You cannot enroll accounts through these tools.`,
     `To add an account: in a terminal on that Mac, in the amazon-tools project directory, run \`${setupCommand}\` with a new lowercase alias. A Chrome window opens; the person signs in to Amazon there, never in chat. Setup verifies Your Orders and closes Chrome.`,
@@ -52,15 +57,19 @@ function instructions() {
   ].join('\n');
 }
 
-async function respond(work: () => Promise<Record<string, unknown>>) {
+async function toolResult(work: () => Promise<Record<string, unknown>>, setupUrl?: string) {
   try {
     const data = await work();
     return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
   } catch (error) {
+    const hint = error instanceof ReadError && setupUrl &&
+      (error.message === 'sign_in_required' || error.message === 'account_not_enrolled')
+      ? `Open ${setupUrl}, use the same alias, and complete Amazon sign-in in the browser.`
+      : error instanceof ReadError ? hints[error.message] : undefined;
     return {
       isError: true,
       content: [{ type: 'text' as const, text: error instanceof ReadError
-        ? error.message + (hints[error.message] ? ': ' + hints[error.message] : '')
+        ? error.message + (hint ? ': ' + hint : '')
         : 'read_failed' }],
     };
   }
@@ -68,13 +77,14 @@ async function respond(work: () => Promise<Record<string, unknown>>) {
 
 const icon = 'data:image/png;base64,' + readFileSync(new URL('../assets/icon.png', import.meta.url)).toString('base64');
 
-function createServer(lifetime: AbortSignal) {
+function createServer(lifetime: AbortSignal, setupUrl?: string) {
+  const respond = (work: () => Promise<Record<string, unknown>>) => toolResult(work, setupUrl);
   const server = new McpServer(
     {
       name: live ? 'amazon-account-us' : 'amazon-account-fixtures', version: '0.1.0',
       icons: [{ src: icon, mimeType: 'image/png', sizes: ['256x256'] }],
     },
-    { instructions: instructions() },
+    { instructions: instructions(setupUrl) },
   );
   const operationSignal = (signal: AbortSignal) =>
     AbortSignal.any([signal, lifetime, AbortSignal.timeout(30_000)]);
@@ -82,9 +92,18 @@ function createServer(lifetime: AbortSignal) {
   server.registerTool('list_accounts', {
     description: 'List enrolled account aliases. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
     inputSchema: z.strictObject({}),
-  }, () => respond(async () => ({
-    accounts: (await listAccounts(live ? usRoot : undefined)).map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' })),
-  })));
+  }, () => respond(async () => {
+    const accounts = (await listAccounts(live ? usRoot : undefined))
+      .map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' }));
+    if (accounts.length) return { accounts };
+    return {
+      accounts,
+      message: setupUrl
+        ? `No Amazon accounts are enrolled. Open ${setupUrl}, choose an alias, and click Connect Amazon. Then ask again.`
+        : `No accounts are enrolled. On the server, run ${setupCommand} to enroll an account.`,
+      ...(setupUrl ? { setupUrl } : {}),
+    };
+  }));
 
   server.registerTool('list_orders', {
     description: live

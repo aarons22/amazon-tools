@@ -19,7 +19,7 @@ function failure(response: ServerResponse, status: number, message: string) {
   response.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
 }
 
-export async function startHttp(createMcp: (signal: AbortSignal) => McpServer) {
+export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: string) => McpServer) {
   const teamDomain = process.env.AMAZON_MCP_ACCESS_TEAM_DOMAIN ?? '';
   const audience = process.env.AMAZON_MCP_ACCESS_AUD ?? '';
   if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(teamDomain)) throw new Error('invalid_access_team_domain');
@@ -71,7 +71,7 @@ export async function startHttp(createMcp: (signal: AbortSignal) => McpServer) {
     }
 
     const controller = new AbortController();
-    const mcp = createMcp(controller.signal);
+    const mcp = createMcp(controller.signal, setup ? setupOrigin + '/setup' : undefined);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

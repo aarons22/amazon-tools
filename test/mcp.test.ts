@@ -54,13 +54,18 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
   }
 
   try {
+    let client = await connect();
+    const empty = await client.callTool({ name: 'list_accounts', arguments: {} });
+    const result = empty.structuredContent as Record<string, unknown>;
+    assert.deepEqual(result.accounts, []);
+    assert.match(String(result.message), /npm run setup -- <alias>/);
+
     const signal = AbortSignal.timeout(25_000);
     for (const alias of ['one', 'two']) {
       await enroll(alias, signal, {
         headless: true, onLoginReady: async page => page.getByRole('button', { name: 'Account ' + alias }).click(),
       });
     }
-    let client = await connect();
     const call = async (name: string, args = {}) => {
       const result = await client.callTool({ name, arguments: args });
       protocolResults.push(result);
