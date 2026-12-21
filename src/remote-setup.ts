@@ -89,7 +89,9 @@ export function serveRemoteSetupPage(path: string, base: string, res: ServerResp
 
 export const end = (res: ServerResponse, status: number) => { res.statusCode = status; res.end(); };
 
-export function remoteBrowser(page: Page, origin: string, active: () => boolean, touch = false) {
+export function remoteBrowser(
+  page: Page, origin: string, active: () => boolean, touch = false, observe: (event: string) => void = () => {},
+) {
   let inputPending = false;
   let framePending = false;
   return async (path: string, req: IncomingMessage, res: ServerResponse) => {
@@ -127,13 +129,15 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
         chunks.push(chunk);
       }
       const event = JSON.parse(Buffer.concat(chunks).toString());
-      if (!active()) return end(res, 409);
+      if (!active()) { observe('input after session ended'); return end(res, 409); }
       if (!event || typeof event !== 'object') return end(res, 400);
       if (typeof event.key === 'string' && remoteKeys.has(event.key)) {
+        observe('key ' + event.key);
         await page.keyboard.press(event.shift === true ? 'Shift+' + event.key : event.key);
       } else if (typeof event.key === 'string' && [...event.key].length === 1) {
         await page.keyboard.insertText(event.key);
       } else if (typeof event.text === 'string' && event.text.length > 0 && event.text.length <= maxPasteLength) {
+        observe('text ' + event.text.length + ' chars');
         await page.keyboard.insertText(event.text);
       } else if (Number.isFinite(event.scroll) && Math.abs(event.scroll) <= 600) {
         await page.mouse.wheel(0, event.scroll);
@@ -143,6 +147,7 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
         if (!viewport) return end(res, 409);
         const x = event.x * viewport.width;
         const y = event.y * viewport.height;
+        observe((touch ? 'tap ' : 'click ') + Math.round(x) + ',' + Math.round(y) + ' of ' + viewport.width + 'x' + viewport.height);
         if (touch) await page.touchscreen.tap(x, y);
         else await page.mouse.click(x, y);
       } else {

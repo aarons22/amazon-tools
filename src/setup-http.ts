@@ -115,17 +115,23 @@ export function setupHttp(
       session = current;
       const signal = AbortSignal.any([shutdown, AbortSignal.timeout(210_000)]);
       void enroll(userRoot(user), signal, page => {
-        current.browser = remoteBrowser(page, origin, () => Boolean(current.browser), viewport?.mobile);
+        current.browser = remoteBrowser(page, origin, () => Boolean(current.browser), viewport?.mobile, pilotEvent);
         return () => { current.browser = undefined; };
       }, viewport).then(
         () => { current.message = `Amazon account connected. You can close this tab and ask your MCP client to list your recent Amazon orders.`; },
-        () => { current.message = 'Amazon account could not be verified. Reload this page to try again.'; },
+        error => {
+          pilotEvent('enrollment failed ' + (error instanceof Error ? error.name + ' ' + error.message.split('\n')[0].slice(0, 80) : typeof error));
+          current.message = 'Amazon account could not be verified. Reload this page to try again.';
+        },
       ).finally(() => {
         current.browser = undefined;
         setTimeout(() => { if (session === current) session = undefined; }, 60_000).unref();
       });
       response.setHeader('Content-Type', 'application/json');
       return response.end(JSON.stringify({ token: current.token }));
+    }
+    if (pilotEvents.length && process.env.AMAZON_MCP_PILOT === '1') {
+      response.setHeader('X-Pilot-Events', pilotEvents.splice(0).join(' | ').replace(/[^\x20-\x7e]/g, '?'));
     }
     if (!session || session.owner !== owner || request.headers['x-setup-session'] !== session.token) return end(response, 403);
     if (session.message) {
@@ -135,9 +141,6 @@ export function setupHttp(
     }
     const current = session;
     if (!current.browser) return end(response, path === '/frame' ? 202 : 409);
-    if (pilotEvents.length && process.env.AMAZON_MCP_PILOT === '1') {
-      response.setHeader('X-Pilot-Events', pilotEvents.splice(0).join(' | ').replace(/[^\x20-\x7e]/g, '?'));
-    }
     try {
       await current.browser(path, request, response);
     } catch (error) {
