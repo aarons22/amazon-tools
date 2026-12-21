@@ -3,12 +3,12 @@ import { randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { accessVerifier } from './access.ts';
-import { openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
+import type { accessVerifier, AccessIdentity } from './access.ts';
+import { openUsOrders, usIdentity, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
-async function enrollRemote(signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void) {
+async function enrollRemote(root: string, signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void) {
   const profile = 'account-' + randomBytes(12).toString('hex');
   let connected = false;
   try {
@@ -23,20 +23,21 @@ async function enrollRemote(signal: AbortSignal, show: (page: Parameters<typeof 
       await parseUsOrderHistory(page);
       const identity = await usIdentity(page);
       await closeChrome();
-      await connectUsProfile(profile, identity, directory, signal);
+      await connectUsProfile(profile, identity, directory, signal, root);
       connected = true;
-    }, false, true);
+    }, false, true, root);
   } finally {
-    if (!connected) await rm(join(usRoot, profile), { recursive: true, force: true });
+    if (!connected) await rm(join(root, profile), { recursive: true, force: true });
   }
 }
 
 export function setupHttp(
   origin: string, verifyAccess: ReturnType<typeof accessVerifier>, shutdown: AbortSignal,
-  enroll = enrollRemote,
+  userRoot: (user: AccessIdentity) => string, enroll = enrollRemote,
 ) {
   let session: {
     token: string;
+    owner: string;
     browser?: ReturnType<typeof remoteBrowser>;
     message?: string;
   } | undefined;
@@ -45,7 +46,9 @@ export function setupHttp(
     remoteSetupHeaders(response);
     if (request.headers.host !== new URL(origin).host) return end(response, 403);
     const assertion = request.headers['cf-access-jwt-assertion'];
-    if (!await verifyAccess(typeof assertion === 'string' ? assertion : undefined)) return end(response, 401);
+    const user = await verifyAccess(typeof assertion === 'string' ? assertion : undefined);
+    if (!user) return end(response, 401);
+    const owner = JSON.stringify([user.issuer, user.subject]);
     const path = request.url?.slice('/setup'.length) ?? '';
     if (request.method === 'GET' && (path === '' || path === '/setup.js')) {
       return serveRemoteSetupPage(path, '/setup', response);
@@ -60,10 +63,10 @@ export function setupHttp(
       const { acknowledged } = JSON.parse(body) ?? {};
       if (acknowledged !== true) return end(response, 400);
       if (shutdown.aborted || (session && !session.message)) return end(response, 409);
-      const current: NonNullable<typeof session> = { token: randomBytes(32).toString('base64url') };
+      const current: NonNullable<typeof session> = { token: randomBytes(32).toString('base64url'), owner };
       session = current;
       const signal = AbortSignal.any([shutdown, AbortSignal.timeout(210_000)]);
-      void enroll(signal, page => {
+      void enroll(userRoot(user), signal, page => {
         current.browser = remoteBrowser(page, origin, () => Boolean(current.browser));
         return () => { current.browser = undefined; };
       }).then(
@@ -76,7 +79,7 @@ export function setupHttp(
       response.setHeader('Content-Type', 'application/json');
       return response.end(JSON.stringify({ token: current.token }));
     }
-    if (!session || request.headers['x-setup-session'] !== session.token) return end(response, 403);
+    if (!session || session.owner !== owner || request.headers['x-setup-session'] !== session.token) return end(response, 403);
     if (session.message) {
       response.setHeader('Content-Type', 'application/json');
       response.statusCode = 409;

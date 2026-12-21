@@ -218,6 +218,16 @@ export async function saveAccount(alias: string, identity: string, root: string,
   }
 }
 
+export async function removeAccount(alias: string, root: string) {
+  return withAccountLock(root, alias, async () => {
+    const enrolled = await account(alias, root);
+    if (!enrolled) return false;
+    await rm(profileDirectory(root, alias, enrolled), { recursive: true, force: true });
+    await rm(accountPath(alias, root));
+    return true;
+  });
+}
+
 export async function readAs<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>) {
   const enrolled = await account(alias);
   if (!enrolled) throw new ReadError('unknown_account');

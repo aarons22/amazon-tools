@@ -206,7 +206,7 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
         <li>Payment history <code>list_transactions</code></li>
         <li>Refunds <code>find_refunds</code></li>
       </ul>
-      <p>The service also checks your Amazon profile to verify the account. Its tools are read-only and do not place orders, change settings, or access unrelated parts of your account.</p>
+      <p>The service also checks your Amazon profile to verify the account. Its Amazon tools are read-only and do not place orders, change settings, or access unrelated parts of your account. You can remove a saved connection through your MCP client.</p>
     </section>
     <section class="notice" aria-labelledby="session-heading">
       <h2 id="session-heading">Before you sign in</h2>

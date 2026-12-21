@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectUsProfile } from '../src/amazon/us-enrollment.ts';
-import { account, listAccounts, profileDirectory, saveAccount, withAccountLock } from '../src/profile.ts';
+import { account, listAccounts, profileDirectory, removeAccount, saveAccount, withAccountLock } from '../src/profile.ts';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -21,8 +21,14 @@ test('setup requires independent Access authorization and an enrollment session'
     const address = server.address();
     assert(address && typeof address !== 'string');
     origin = 'http://127.0.0.1:' + address.port;
-    setup = setupHttp(origin, async assertion => assertion === 'setup-assertion', controller.signal,
-      async () => {
+    setup = setupHttp(origin, async assertion => {
+      if (assertion === 'setup-assertion' || assertion === 'other-user-assertion') {
+        return { issuer: 'test', subject: assertion, email: assertion + '@example.test' };
+      }
+      return undefined;
+    }, controller.signal, user => '/profiles/' + user.subject,
+      async root => {
+        assert.equal(root, '/profiles/setup-assertion');
         await enrollment.promise;
       });
     const access = { 'Cf-Access-Jwt-Assertion': 'setup-assertion' };
@@ -48,6 +54,9 @@ test('setup requires independent Access authorization and an enrollment session'
     const frame = (headers: Record<string, string>) => fetch(origin + '/setup/frame', { headers });
     assert.equal((await frame(access)).status, 403);
     assert.equal((await frame({ ...mcp, 'X-Setup-Session': token })).status, 401);
+    assert.equal((await frame({
+      'Cf-Access-Jwt-Assertion': 'other-user-assertion', 'X-Setup-Session': token,
+    })).status, 403);
     const enrolled = { ...access, 'X-Setup-Session': token };
     assert.equal((await frame(enrolled)).status, 202);
 
@@ -80,5 +89,29 @@ test('browser enrollment recognizes an existing identity and keeps its account h
     assert.equal((await account('account-second', root))?.identity, 'second-id');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('removal deletes only the chosen profile in the caller’s account directory', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'amazon-account-removal-'));
+  try {
+    const owner = join(base, 'owner');
+    const other = join(base, 'other');
+    for (const root of [owner, other]) {
+      await withAccountLock(root, 'personal', async () => {
+        await mkdir(join(root, 'current-session'));
+        await saveAccount('personal', 'profile-id', root, undefined, 'current-session');
+        await assert.rejects(removeAccount('personal', root), /profile_busy/);
+      });
+    }
+    assert.equal(await removeAccount('personal', owner), true);
+    assert.deepEqual(await listAccounts(owner), []);
+    await assert.rejects(stat(join(owner, 'current-session')), { code: 'ENOENT' });
+    assert.deepEqual(await listAccounts(other), ['personal']);
+    assert((await stat(join(other, 'current-session'))).isDirectory());
+    assert.equal(await removeAccount('personal', owner), false);
+  } finally {
+    await rm(base, { recursive: true, force: true });
   }
 });

@@ -18,16 +18,16 @@ export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly,
+  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly, root = usRoot,
 ) {
-  return withChromeProfile(usRoot, alias, signal, {
+  return withChromeProfile(root, alias, signal, {
     headless,
     javaScriptEnabled: !readOnly,
     acceptDownloads: false,
     userAgent: agent,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
   }, async (context, close, directory) => run(await context.newPage(), close, directory),
-  async () => profileDirectory(usRoot, alias, await account(alias, usRoot)));
+  async () => profileDirectory(root, alias, await account(alias, root)));
 }
 
 export async function openUsOrders(page: Page) {
@@ -123,16 +123,16 @@ export async function usIdentity(page: Page) {
   return createHash('sha256').update(id).digest('hex');
 }
 
-export async function withUsAccount<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>) {
+export async function withUsAccount<T>(alias: string, signal: AbortSignal, read: (page: Page) => Promise<T>, root = usRoot) {
   return withUsSession(alias, signal, async page => {
-    const enrolled = await account(alias, usRoot);
+    const enrolled = await account(alias, root);
     if (!enrolled) throw new ReadError('unknown_account');
     if (await usIdentity(page) !== enrolled.identity) throw new ReadError('account_mismatch');
     const result = await read(page);
     if (await usIdentity(page) !== enrolled.identity) throw new ReadError('account_mismatch');
     signal.throwIfAborted();
     return result;
-  }, true);
+  }, true, true, root);
 }
 
 export async function usOrdersPage(page: Page, window: Window, year: number, offset: number) {
