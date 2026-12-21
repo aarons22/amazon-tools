@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { accessVerifier, AccessIdentity } from './access.ts';
-import { desktopVerificationPage, openUsOrders, usIdentity, waitForMobileSignIn, waitForUsOrders, withUsSession, type SetupViewport } from './amazon/us-session.ts';
+import { declinePasskeyPrompts, desktopVerificationPage, openUsOrders, usIdentity, waitForMobileSignIn, waitForUsOrders, withUsSession, type SetupViewport } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
@@ -58,6 +58,8 @@ async function enrollRemote(
   try {
     await withUsSession(profile, signal, async (page, closeChrome, directory) => {
       if (process.env.AMAZON_MCP_PILOT === '1') await watchPilotPage(page);
+      await declinePasskeyPrompts(page);
+      if (process.env.AMAZON_MCP_PILOT === '1') pilotEvent('passkey prompts declined by virtual authenticator');
       await openUsOrders(page);
       const hide = show(page);
       try {

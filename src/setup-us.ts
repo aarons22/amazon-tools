@@ -1,6 +1,6 @@
 import { saveUsEnrollment } from './amazon/us-enrollment.ts';
 import { withRemoteSetup } from './remote-setup.ts';
-import { openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
+import { declinePasskeyPrompts, openUsOrders, usIdentity, usRoot, waitForUsOrders, withUsSession } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
 import { account, ReadError } from './profile.ts';
 
@@ -13,6 +13,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 try {
   await withUsSession(alias, controller.signal, async (page, closeChrome, directory) => {
+    if (remote) await declinePasskeyPrompts(page);
     await openUsOrders(page);
     if (check && new URL(page.url()).pathname.startsWith('/ap/')) throw new ReadError('sign_in_required');
     if (!check && !remote) console.error('Sign in directly in Chrome. Setup finishes after verifying Your Orders.');

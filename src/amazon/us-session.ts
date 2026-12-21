@@ -39,6 +39,18 @@ export function withUsSession<T>(
   async () => profileDirectory(root, alias, await account(alias, root)));
 }
 
+// Amazon's password step requests a passkey with required mediation. Headless Chromium
+// draws no passkey dialog but still treats it as modal, which drops every click and key
+// press in the remote setup view. An empty virtual authenticator declines the request at
+// once, as if the user dismissed the prompt, and Amazon continues with the password form.
+export async function declinePasskeyPrompts(page: Page) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('WebAuthn.enable', { enableUI: false });
+  await session.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: false, hasUserVerification: false },
+  });
+}
+
 export async function openUsOrders(page: Page) {
   const response = await page.goto(origin + '/your-orders/orders', { waitUntil: 'domcontentloaded' });
   if (response?.status() === 403 || response?.status() === 429) throw new ReadError('access_blocked');
