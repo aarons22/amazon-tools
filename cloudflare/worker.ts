@@ -48,7 +48,7 @@ export default {
         },
       });
     }
-    const container = env.AMAZON_CONTAINER.getByName('pilot-frame-v6');
+    const container = env.AMAZON_CONTAINER.getByName('pilot-frame-v7');
     if (pathname === pilotPath && request.method === 'GET') {
       return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">

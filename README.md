@@ -80,7 +80,9 @@ The Cloudflare pilot lives at `amazon-mcp-preview.aaronsapp.dev`. Create an
 owner-only Access application for the hostname with Managed OAuth and a second
 browser Access application matching `/setup` and `/setup/*`. Deploy with
 `AMAZON_PILOT_MCP_AUD` and `AMAZON_PILOT_SETUP_AUD` set to their audience tags
-using `npx cf deploy`.
+using `npx cf deploy --containers-rollout immediate`. Without that flag, Cloudflare
+rolls a new image out to about 10% of new containers first, so the pilot can keep
+starting on the previous image.
 
 1. Open `/setup` and sign in to Amazon. The pilot keeps profiles in the Cloudflare
    container. It enrolls separately from the Mac-hosted service.
