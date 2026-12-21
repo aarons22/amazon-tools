@@ -26,6 +26,20 @@ npm run setup:us -- personal
 A Chrome window opens. Sign in to Amazon there. Setup checks that Your Orders loads, saves the profile and closes Chrome. To add another account, run setup with a new alias (for example `npm run setup:us -- work`) and sign in with that account.
 
 - **Session expired?** If a tool returns `sign_in_required`, run the same command again with the same alias.
+To try remote setup from another computer with SSH access to the MCP host,
+run this on that computer and leave the SSH session open.
+
+```sh
+ssh -L 127.0.0.1:4318:127.0.0.1:4318 your-mcp-host
+npm run setup:us -- personal --remote
+```
+
+Run the second command from the project directory in the SSH session. Open
+the temporary link printed in that terminal in a browser on your computer.
+Click inside the remote Chrome view to sign in and complete any MFA prompt.
+The link closes when Your Orders loads or the three-minute setup window ends.
+Check the terminal for the enrollment result. Keep the link private.
+
 - **Check an account:** `npm run setup:us -- personal --check`
 - Quit any Chrome window already using that profile before you run setup.
 - Profiles are stored in `~/Library/Application Support/Amazon Account MCP/<alias>`.

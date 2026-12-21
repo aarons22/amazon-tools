@@ -18,11 +18,10 @@ export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page) => Promise<T>, readOnly = false,
+  alias: string, signal: AbortSignal, run: (page: Page) => Promise<T>, readOnly = false, headless = readOnly,
 ) {
   return withChromeProfile(usRoot, alias, signal, {
-    // Sign-in needs a visible window; verified reads run without one.
-    headless: readOnly,
+    headless,
     javaScriptEnabled: !readOnly,
     acceptDownloads: false,
     userAgent: agent,
