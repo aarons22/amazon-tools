@@ -89,41 +89,7 @@ export function serveRemoteSetupPage(path: string, base: string, res: ServerResp
 
 export const end = (res: ServerResponse, status: number) => { res.statusCode = status; res.end(); };
 
-async function probePage(page: Page, observe: (event: string) => void, x?: number, y?: number) {
-  try {
-    const summary = await Promise.race([
-      page.evaluate(point => {
-        const w = window as typeof window & { pilotSeen?: string[] };
-        if (!w.pilotSeen) {
-          w.pilotSeen = [];
-          for (const type of ['keydown', 'beforeinput', 'mousedown', 'pointerdown', 'click', 'submit']) {
-            window.addEventListener(type, event => {
-              setTimeout(() => w.pilotSeen!.push(type + (event.isTrusted ? '' : '(untrusted)') +
-                (event.defaultPrevented ? '(prevented)' : '')), 0);
-            }, true);
-          }
-        }
-        const seen = w.pilotSeen.splice(0).filter(type => type !== 'beforeinput').join(',') || 'none';
-        const field = document.activeElement instanceof HTMLInputElement ? document.activeElement.value.length : -1;
-        const name = (el: Element | null) => el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
-          (el.getAttribute('type') ? '[' + el.getAttribute('type') + ']' : '') : '-';
-        const hit = point ? document.elementFromPoint(point[0], point[1]) : null;
-        const modal = [...document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"]')]
-          .filter(el => (el as HTMLElement).offsetParent !== null).length;
-        return 'active ' + name(document.activeElement) + (point ? ' hit ' + name(hit) : '') +
-          ' modals ' + modal + ' len ' + field + ' seen ' + seen;
-      }, x === undefined || y === undefined ? null : [x, y]),
-      new Promise<string>(resolve => setTimeout(() => resolve('page did not answer within 2s'), 2_000)),
-    ]);
-    observe('  ' + summary);
-  } catch (error) {
-    observe('  probe failed ' + (error instanceof Error ? error.name : typeof error));
-  }
-}
-
-export function remoteBrowser(
-  page: Page, origin: string, active: () => boolean, touch = false, observe?: (event: string) => void,
-) {
+export function remoteBrowser(page: Page, origin: string, active: () => boolean, touch = false) {
   let inputPending = false;
   let framePending = false;
   return async (path: string, req: IncomingMessage, res: ServerResponse) => {
@@ -136,13 +102,8 @@ export function remoteBrowser(
         if (!active()) return end(res, 409);
         res.setHeader('Content-Type', 'image/jpeg');
         return res.end(frame);
-      } catch (error) {
+      } catch {
         if (!active()) return end(res, 409);
-        if (process.env.AMAZON_MCP_PILOT === '1') {
-          console.warn(error instanceof Error && error.name === 'TimeoutError'
-            ? 'Pilot browser frame timed out'
-            : 'Pilot browser frame failed');
-        }
         return end(res, 503);
       } finally {
         framePending = false;
@@ -161,15 +122,13 @@ export function remoteBrowser(
         chunks.push(chunk);
       }
       const event = JSON.parse(Buffer.concat(chunks).toString());
-      if (!active()) { observe?.('input after session ended'); return end(res, 409); }
+      if (!active()) return end(res, 409);
       if (!event || typeof event !== 'object') return end(res, 400);
       if (typeof event.key === 'string' && remoteKeys.has(event.key)) {
-        observe?.('key ' + event.key);
         await page.keyboard.press(event.shift === true ? 'Shift+' + event.key : event.key);
       } else if (typeof event.key === 'string' && [...event.key].length === 1) {
         await page.keyboard.insertText(event.key);
       } else if (typeof event.text === 'string' && event.text.length > 0 && event.text.length <= maxPasteLength) {
-        observe?.('text ' + event.text.length + ' chars');
         await page.keyboard.insertText(event.text);
       } else if (Number.isFinite(event.scroll) && Math.abs(event.scroll) <= 600) {
         await page.mouse.wheel(0, event.scroll);
@@ -179,14 +138,11 @@ export function remoteBrowser(
         if (!viewport) return end(res, 409);
         const x = event.x * viewport.width;
         const y = event.y * viewport.height;
-        observe?.((touch ? 'tap ' : 'click ') + Math.round(x) + ',' + Math.round(y) + ' of ' + viewport.width + 'x' + viewport.height);
         if (touch) await page.touchscreen.tap(x, y);
         else await page.mouse.click(x, y);
-        if (observe) await probePage(page, observe, x, y);
       } else {
         return end(res, 400);
       }
-      if (observe && typeof event.key === 'string' && remoteKeys.has(event.key)) await probePage(page, observe);
       return end(res, 204);
     } finally {
       inputPending = false;
@@ -211,7 +167,9 @@ export async function withRemoteSetup<T>(
     void browser(req.url ?? '', req, res).catch(() => end(res, active ? 400 : 409));
   });
 
-  server.listen(port, '127.0.0.1');
+  // Docker publishes the port only on the host's loopback (see `npm run debug:setup`), so the
+  // container listens on all interfaces while the page origin stays http://127.0.0.1:<port>.
+  server.listen(port, process.env.AMAZON_MCP_REMOTE_SETUP_BIND === 'container' ? '0.0.0.0' : '127.0.0.1');
   try {
     await once(server, 'listening');
     const address = server.address();

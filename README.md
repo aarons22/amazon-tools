@@ -7,7 +7,7 @@ A read-only MCP server for your Amazon.com (US) account. It lets Claude, Codex o
 - macOS
 - Google Chrome
 - Node.js 24 or later
-- For remote access only: a Cloudflare account with a domain, and `cloudflared` (`brew install cloudflared`)
+- For remote hosting only: a Cloudflare account with a domain, and Docker to build the container image
 
 Install dependencies from the project directory:
 
@@ -67,142 +67,83 @@ env = { AMAZON_MCP_MODE = "us" }
 
 Claude Desktop can install the server as an extension instead. Build it with `npm run package:claude`, then install `dist/amazon-account-mcp.mcpb` from **Settings → Extensions → Advanced settings → Install Extension**.
 
-### Linux container for the Cloudflare migration
-
-Build the Linux image with `docker build --platform linux/amd64 -t amazon-mcp .`.
-The image runs Node and Playwright Chromium as a non-root user and keeps its
-profile directory at `/var/lib/amazon-mcp`. For a local smoke test, pass the
-Access environment variables from the HTTP setup below, publish port 4318 to
-loopback, and attach a Docker volume at that directory. An unauthenticated
-request to `/mcp` should return HTTP 401.
-
-The Cloudflare pilot lives at `amazon-mcp-preview.aaronsapp.dev`. Create an
-owner-only Access application for the hostname with Managed OAuth and a second
-browser Access application matching `/setup` and `/setup/*`. Deploy with
-`AMAZON_PILOT_MCP_AUD` and `AMAZON_PILOT_SETUP_AUD` set to their audience tags
-using `npx cf deploy --containers-rollout immediate`. Without that flag, Cloudflare
-rolls a new image out to about 10% of new containers first, so the pilot can keep
-starting on the previous image.
-
-1. Open `/setup` and sign in to Amazon. The pilot keeps profiles in the Cloudflare
-   container. It enrolls separately from the Mac-hosted service.
-2. Add the pilot's `/mcp` URL to Claude as a custom OAuth connector and verify
-   an order read.
-3. Open `/setup/pilot` to snapshot and replace the running container. Repeat
-   the order read before signing in again.
-
-The test checkpoint is single-use. An ordinary idle stop can discard the
-pilot profile. A production deployment still needs durable storage across
-restarts and image upgrades, plus a policy for deleting historical copies of
-removed sessions.
-
 ### Remote: claude.ai, Claude mobile or Codex on another machine
 
-In HTTP mode, the server listens on `http://127.0.0.1:4318/mcp` behind a Cloudflare Tunnel. Cloudflare Access protects the hostname: clients sign in through Access with OAuth, and the server accepts only requests that carry a valid Access JWT (`Cf-Access-Jwt-Assertion`) for its application. There is no shared key.
+The remote connector runs on Cloudflare at `https://amazon-mcp.aaronsapp.dev`. A Worker
+checks the Cloudflare Access sign-in and forwards `/mcp` and `/setup` to a Linux container
+running this server with Chromium. Nothing runs on your Mac.
 
-**Expose it with Cloudflare Tunnel:**
+- **Access:** a hostname-wide Access application with Managed OAuth protects `/mcp` and the
+  OAuth discovery documents. A second Access application covers `/setup` and `/setup/*` for
+  browser sign-in. The Worker verifies the Access JWT for the matching application before it
+  starts the container, and the server verifies it again.
+- **Per-user profiles:** each Cloudflare Access identity gets its own profile directory, so
+  people only see the Amazon accounts they enrolled.
+- **Persistence:** the container stops after 15 idle minutes. About 20 seconds after
+  activity stops, the Worker archives the profile directory (without browser caches),
+  encrypts it with AES-256-GCM and stores it in the private `amazon-mcp-profiles` R2 bucket.
+  A new container restores it before serving its first request, including after an image
+  upgrade. If a restore fails, the Worker stops backing up so it can't overwrite the
+  saved profiles.
 
-```sh
-cloudflared tunnel login
-cloudflared tunnel create amazon-mcp
-cloudflared tunnel route dns amazon-mcp amazon-mcp.example.com
-```
+#### Connect an Amazon account
 
-Then create `~/.cloudflared/amazon-mcp.yml`:
+Open `https://amazon-mcp.aaronsapp.dev/setup`, sign in through Cloudflare Access, accept the
+notice and click **Connect Amazon**. Complete the Amazon sign-in, including any
+verification code, in the remote browser view and wait for the result. Sign in to the same
+Amazon account again to renew an expired session. Use the `remove_account` MCP tool to
+remove an account after the user confirms.
 
-```yaml
-tunnel: <tunnel-id>
-credentials-file: /Users/<you>/.cloudflared/<tunnel-id>.json
-ingress:
-  - hostname: amazon-mcp.example.com
-    path: ^/mcp$
-    service: http://127.0.0.1:4318
-  - hostname: amazon-mcp.example.com
-    path: ^/(favicon\.ico|favicon\.svg|icon\.png|apple-touch-icon\.png)$
-    service: http://127.0.0.1:4318
-  - service: http_status:404
-```
+Amazon's password step requests a passkey. Headless Chromium draws no passkey dialog but
+still treats it as modal, which would block every click and key press in the remote view, so
+setup attaches an empty virtual authenticator that declines the request.
 
-Start it with `cloudflared tunnel --config ~/.cloudflared/amazon-mcp.yml run`.
+#### Add the connector
 
-**Protect it with Cloudflare Access:**
+Use the URL `https://amazon-mcp.aaronsapp.dev/mcp`. Each client opens a browser to sign in
+with Cloudflare Access:
 
-1. Create a self-hosted Access application for the whole hostname (`amazon-mcp.example.com`, not just `/mcp`, so Access can serve the OAuth discovery documents under `/.well-known/`).
-2. Attach an Allow policy that includes only your email.
-3. Under **Advanced settings**, turn on **Managed OAuth** with dynamic client registration. Allow localhost and loopback clients (Codex, Claude Code) and add `https://claude.ai/api/mcp/auth_callback` and `https://claude.com/api/mcp/auth_callback` as allowed redirect URIs. A 15-minute access token with a 2-week grant session means you sign in about every two weeks.
-4. Copy the application's **Application Audience (AUD) tag**.
-
-**Start the server** on the Mac that holds the Chrome profiles:
-
-```sh
-AMAZON_MCP_MODE=us \
-AMAZON_MCP_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com \
-AMAZON_MCP_ACCESS_AUD=<aud tag> \
-node src/server.ts --http
-```
-
-#### Browser enrollment on the MCP hostname
-
-Open `https://amazon-mcp.aaronsapp.dev/setup`, sign in through Cloudflare Access,
-and click **Connect Amazon**. Sign in to the same Amazon account to renew its session.
-Complete the Amazon sign-in in the remote Chrome view and wait for the
-enrollment result.
-
-To enable the route, create a separate self-hosted Access application covering
-both `amazon-mcp.aaronsapp.dev/setup` and `amazon-mcp.aaronsapp.dev/setup/*`.
-Give it an Allow policy for the specific administrator identity and use
-standard browser sign-in. Keep the existing hostname-wide MCP Access
-application and Managed OAuth configuration for discovery and `/mcp`.
-
-Add this ingress rule before the tunnel's fallback rule:
-
-```yaml
-  - hostname: amazon-mcp.aaronsapp.dev
-    path: ^/setup(/.*)?$
-    service: http://127.0.0.1:4318
-```
-
-Set `AMAZON_MCP_SETUP_ORIGIN=https://amazon-mcp.aaronsapp.dev` and
-`AMAZON_MCP_SETUP_ACCESS_AUD` to the setup application's audience tag when
-starting the US HTTP server. The setup audience must differ from the MCP
-audience. Restart the server and tunnel after changing their configuration.
-
-Remote profiles are scoped to the signed-in Cloudflare Access user across
-`/setup` and `/mcp`. Both Access applications must allow a user for that
-person to enroll and use accounts. To make existing local profiles available
-to their owner remotely, set `AMAZON_MCP_LEGACY_OWNER_EMAIL` to the owner's
-verified Cloudflare Access email. Other users start with an empty profile
-directory. Local CLI setup uses the local profile directory.
-
-Use the `remove_account` MCP tool to remove one account after the user
-confirms. It deletes the saved session from this service.
-
-**Add the connector** using the URL `https://amazon-mcp.example.com/mcp`. Each client opens a browser to sign in with Cloudflare Access:
-
-- **claude.ai:** go to **Settings → Connectors → Add custom connector**, enter the URL, and leave authentication on OAuth.
-- **Codex:** add the server, then sign in:
+- **claude.ai:** go to **Settings → Connectors → Add custom connector**, enter the URL, and
+  leave authentication on OAuth.
+- **Codex:** add the server, then run `codex mcp login amazon`:
 
   ```toml
   [mcp_servers.amazon]
-  url = "https://amazon-mcp.example.com/mcp"
+  url = "https://amazon-mcp.aaronsapp.dev/mcp"
   ```
 
-  ```sh
-  codex mcp login amazon
-  ```
+- **Claude Code:** run `claude mcp add --transport http amazon https://amazon-mcp.aaronsapp.dev/mcp`,
+  then authenticate with `/mcp`.
 
-  Adding the server in the Codex app's **Connect to a custom MCP** form doesn't start the sign-in. Run `codex mcp login amazon`, or use the server's sign-in action in **Settings → MCPs**. Codex keeps the OAuth token itself, so no headers or token files are needed. `codex mcp list` shows `OAuth` once you are signed in, and `codex mcp logout amazon` signs out.
+#### Deploy
 
-- **Claude Code:** run `claude mcp add --transport http amazon https://amazon-mcp.example.com/mcp`, then authenticate with `/mcp`.
+Deploy from the project directory with the Cloudflare CLI:
 
-Tips:
+```sh
+AMAZON_MCP_ACCESS_AUD=<MCP application AUD> \
+AMAZON_MCP_SETUP_ACCESS_AUD=<setup application AUD> \
+npx cf deploy --containers-rollout immediate
+```
 
-- Only route `/mcp` and the icons through the tunnel, as the config above does. The server rejects browser requests from any origin other than claude.ai or claude.com.
-- To keep the server and tunnel running after you log out or restart, run each as a `launchd` agent in `~/Library/LaunchAgents` with `RunAtLoad` and `KeepAlive` set. Put the `AMAZON_MCP_*` variables in the server agent's `EnvironmentVariables`. Restart an agent with `launchctl kickstart -k gui/$(id -u)/<label>`.
-- To revoke access, change the Access policy or revoke the user's sessions in Cloudflare Zero Trust.
-- A client that is signed in but gets `401 Cloudflare Access sign-in required` from the server is reaching it without a valid Access JWT. Check that the `AMAZON_MCP_ACCESS_AUD` value matches the Access application's AUD tag. Requests sent straight to `127.0.0.1:4318` are always rejected.
-- The icons sit behind Access too, so clients that load them without signing in may not show them. The server also includes its icon when a client connects.
-- The Mac must be awake for remote requests to work.
+Without `--containers-rollout immediate`, Cloudflare starts a new image on about 10% of new
+containers first, so the single container can keep starting on the previous image. Set the
+backup key once with `npx cf workers secrets update`, as `PROFILE_BACKUP_KEY` holding 32
+random bytes in base64 (`openssl rand -base64 32`). Changing or losing the key makes the
+saved profiles unreadable, so everyone signs in again.
+
+#### Debug the remote sign-in locally
+
+`npm run debug:setup` builds the same Linux image and runs the remote sign-in view on this
+Mac. Open the printed `http://127.0.0.1:4318/#…` link. The port is published only on
+loopback, and the throwaway profile disappears when you press Ctrl-C.
+
+#### Self-host behind a Cloudflare Tunnel
+
+`node src/server.ts --http` still runs the same HTTP server on `127.0.0.1:4318` with Google
+Chrome profiles on a Mac. Set `AMAZON_MCP_MODE=us`, `AMAZON_MCP_ACCESS_TEAM_DOMAIN`,
+`AMAZON_MCP_ACCESS_AUD`, and, for browser setup, `AMAZON_MCP_SETUP_ORIGIN` and
+`AMAZON_MCP_SETUP_ACCESS_AUD`, then route `/mcp` and `/setup(/.*)?` to it through a
+Cloudflare Tunnel. Requests sent straight to `127.0.0.1:4318` are always rejected.
 
 ## Tools
 

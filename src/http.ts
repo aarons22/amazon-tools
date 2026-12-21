@@ -47,9 +47,10 @@ export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: stri
     [path, { type, body: await readFile(new URL(file, assets)) }] as const)));
 
   const http = createServer(async (request, response) => {
-    if (process.env.AMAZON_MCP_PILOT === '1' && request.method === 'GET') {
+    // Container lifecycle checks from the Cloudflare Worker. The Worker never forwards /internal paths.
+    if (process.env.AMAZON_MCP_CONTAINER === '1' && request.method === 'GET') {
       if (request.url === '/internal/health') return response.writeHead(204).end();
-      if (request.url === '/internal/checkpoint') return response.writeHead(setup?.active() ? 409 : 204).end();
+      if (request.url === '/internal/idle') return response.writeHead(setup?.active() ? 409 : 204).end();
     }
     if (setup && (request.url === '/setup' || request.url?.startsWith('/setup/'))) {
       try {

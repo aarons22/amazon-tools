@@ -8,11 +8,21 @@ interface Env {
   MCP_AUDIENCE: string;
   SETUP_AUDIENCE: string;
   AMAZON_CONTAINER: DurableObjectNamespace<AmazonContainer>;
+  PROFILE_BACKUPS: R2Bucket;
+  PROFILE_BACKUP_KEY: string;
 }
 
 const port = 4318;
-const restartPath = '/setup/pilot/restart';
-const pilotPath = '/setup/pilot';
+const profileRoot = '/var/lib/amazon-mcp';
+const backupKey = 'profiles/v1.tar.gz.aesgcm';
+// Back up shortly after activity stops, so a removed account or a fresh sign-in is saved
+// well before the container's 15-minute idle stop.
+const backupDelay = 20_000;
+const maxBackupBytes = 64 * 1024 * 1024;
+// Chromium regenerates these on demand. Leaving them out keeps backups small.
+const cacheDirectories = ['Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', 'GraphiteDawnCache',
+  'DawnGraphiteCache', 'DawnWebGPUCache', 'CacheStorage', 'ScriptCache', 'component_crx_cache'];
+
 let verifiers: {
   key: string;
   setup: ReturnType<typeof accessVerifier>;
@@ -21,7 +31,7 @@ let verifiers: {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const { hostname, pathname, origin } = new URL(request.url);
+    const { hostname, pathname } = new URL(request.url);
     if (hostname !== env.AMAZON_HOST) return new Response('Not found', { status: 404 });
     const setup = pathname === '/setup' || pathname.startsWith('/setup/');
     if (!setup && pathname !== '/mcp') return new Response('Not found', { status: 404 });
@@ -48,44 +58,18 @@ export default {
         },
       });
     }
-    const container = env.AMAZON_CONTAINER.getByName('pilot-frame-v9');
-    if (pathname === pilotPath && request.method === 'GET') {
-      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Amazon MCP persistence test</title>
-        <h1>Test Cloudflare profile persistence</h1>
-        <p>Finish signing in on <a href="/setup">Amazon setup</a> and verify an order read before replacing the container.</p>
-        <form method="post" action="${restartPath}">
-        <label><input type="checkbox" name="confirmed" required> Snapshot the current pilot profile and replace the container.</label>
-        <button>Snapshot and restart</button></form></html>`, {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-        },
-      });
-    }
-    if (pathname === restartPath) {
-      if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
-      if (request.headers.get('Origin') !== origin ||
-        !request.headers.get('Content-Type')?.startsWith('application/x-www-form-urlencoded') ||
-        await request.text() !== 'confirmed=on') {
-        return new Response('Confirmation required', { status: 403 });
-      }
-      return container.restartFromSnapshot();
-    }
-    return container.fetch(request);
+    return env.AMAZON_CONTAINER.getByName('amazon-mcp').fetch(request);
   },
 } satisfies ExportedHandler<Env>;
 
 export class AmazonContainer extends DurableObject<Env> {
   private starting?: Promise<void>;
-  private replacing = false;
+  private backingUp?: Promise<void>;
   private ready = false;
   private active = 0;
 
   async fetch(request: Request): Promise<Response> {
-    if (this.replacing) return new Response('Pilot restart in progress', { status: 503 });
+    await this.backingUp;
     this.active++;
     try {
       await this.ensureRunning();
@@ -93,45 +77,68 @@ export class AmazonContainer extends DurableObject<Env> {
       url.protocol = 'http:';
       const forwarded = new Request(url, request);
       forwarded.headers.set('Host', this.env.AMAZON_HOST);
-      const response = await this.ctx.container!.getTcpPort(port).fetch(forwarded);
-      const events = response.headers.get('X-Pilot-Events');
-      if (events) {
-        console.info('Pilot setup events', events);
-        const stripped = new Response(response.body, response);
-        stripped.headers.delete('X-Pilot-Events');
-        return stripped;
-      }
-      if (response.status >= 400 && response.status !== 409 &&
-          (url.pathname === '/setup/input' || (url.pathname === '/setup/frame' && response.status !== 429))) {
-        console.warn('Pilot setup relay HTTP status', url.pathname, response.status);
-      }
-      return response;
+      return await this.ctx.container!.getTcpPort(port).fetch(forwarded);
     } catch {
-      console.error('Pilot request failed before receiving a container response');
-      return new Response('Pilot container temporarily unavailable', { status: 503 });
+      console.error('Amazon MCP request failed before receiving a container response');
+      return new Response('Amazon MCP container temporarily unavailable', { status: 503 });
     } finally {
       this.active--;
+      await this.ctx.storage.put('dirty', true);
+      await this.ctx.storage.setAlarm(Date.now() + backupDelay);
     }
   }
 
-  async restartFromSnapshot(): Promise<Response> {
-    if (this.replacing || this.active > 0) return new Response('Wait for active requests to finish and try again.', { status: 409 });
-    this.replacing = true;
+  async alarm() {
+    const container = this.ctx.container!;
+    if (!await this.ctx.storage.get<boolean>('dirty') || !container.running || !this.ready) return;
+    if (this.active > 0 || !await this.idle()) {
+      await this.ctx.storage.setAlarm(Date.now() + backupDelay);
+      return;
+    }
+    this.backingUp ??= this.backup().finally(() => { this.backingUp = undefined; });
+    await this.backingUp;
+  }
+
+  private async idle() {
+    const response = await this.ctx.container!.getTcpPort(port).fetch('http://container/internal/idle');
+    await response.body?.cancel();
+    return response.status === 204;
+  }
+
+  private async backup() {
+    // A failed restore leaves the container without the saved profiles. Never back that state up.
+    if (await this.ctx.storage.get<boolean>('restoreFailed')) {
+      console.error('Skipping profile backup because the last restore failed');
+      return;
+    }
+    const excludes = cacheDirectories.map(name => '--exclude=' + name);
+    const tar = await this.ctx.container!.exec(['tar', '-czf', '-', ...excludes, '-C', profileRoot, '.'], { stderr: 'ignore' });
+    const archive = await readLimited(tar.stdout!, maxBackupBytes);
+    const exitCode = await tar.exitCode;
+    if (!archive || exitCode !== 0) {
+      console.error('Profile backup failed', archive ? 'tar exit ' + exitCode : 'archive too large');
+      await this.ctx.storage.setAlarm(Date.now() + backupDelay);
+      return;
+    }
+    await this.env.PROFILE_BACKUPS.put(backupKey, await encrypt(this.env.PROFILE_BACKUP_KEY, archive), {
+      customMetadata: { format: 'tar.gz+aes-256-gcm', createdAt: new Date().toISOString() },
+    });
+    await this.ctx.storage.put('dirty', false);
+  }
+
+  private async restore() {
+    const stored = await this.env.PROFILE_BACKUPS.get(backupKey);
+    if (!stored) return;
     try {
-      const container = this.ctx.container!;
-      if (!container.running) return new Response('The pilot container is stopped. Finish setup first.', { status: 409 });
-      const readiness = await container.getTcpPort(port).fetch('http://container/internal/checkpoint');
-      if (readiness.status !== 204) return new Response('Finish enrollment and try again.', { status: 409 });
-      const snapshot = await container.snapshotContainer({ name: 'amazon-mcp-pilot' });
-      await this.ctx.storage.put('pilot-snapshot', snapshot);
-      this.ready = false;
-      await container.destroy();
-      await this.ensureRunning();
-      return new Response('Container replaced. Ask Claude for your recent orders again before signing in.', {
-        headers: { 'Cache-Control': 'no-store' },
+      const archive = await decrypt(this.env.PROFILE_BACKUP_KEY, new Uint8Array(await stored.arrayBuffer()));
+      const tar = await this.ctx.container!.exec(['tar', '-xzf', '-', '-C', profileRoot], {
+        stdin: new Response(archive).body!, stdout: 'ignore', stderr: 'ignore',
       });
-    } finally {
-      this.replacing = false;
+      if (await tar.exitCode !== 0) throw new Error('tar extraction failed');
+      await this.ctx.storage.delete('restoreFailed');
+    } catch (error) {
+      await this.ctx.storage.put('restoreFailed', true);
+      console.error('Profile restore failed', error instanceof Error ? error.message : typeof error);
     }
   }
 
@@ -142,44 +149,87 @@ export class AmazonContainer extends DurableObject<Env> {
   }
 
   private async startAndWait() {
+    this.ready = false;
     const container = this.ctx.container!;
     if (!container.running) {
-      const snapshot = await this.ctx.storage.get<ContainerSnapshot>('pilot-snapshot');
       container.start({
-        ...(snapshot ? { containerSnapshot: snapshot } : { image: container.images.base }),
+        image: container.images.base,
         instance: 'standard-2',
         enableInternet: true,
         env: {
           AMAZON_MCP_MODE: 'us',
+          AMAZON_MCP_CONTAINER: '1',
           AMAZON_MCP_HTTP_HOST: '0.0.0.0',
-          AMAZON_MCP_PROFILE_ROOT: '/var/lib/amazon-mcp',
+          AMAZON_MCP_PROFILE_ROOT: profileRoot,
           AMAZON_MCP_SETUP_ORIGIN: 'https://' + this.env.AMAZON_HOST,
           AMAZON_MCP_ACCESS_TEAM_DOMAIN: this.env.ACCESS_TEAM,
           AMAZON_MCP_ACCESS_AUD: this.env.MCP_AUDIENCE,
           AMAZON_MCP_SETUP_ACCESS_AUD: this.env.SETUP_AUDIENCE,
-          AMAZON_MCP_PILOT: '1',
           PLAYWRIGHT_BROWSERS_PATH: '/opt/playwright',
         },
       });
+      await this.waitForHealth();
+      await this.restore();
+    } else {
+      await this.waitForHealth();
     }
     await container.setInactivityTimeout(15 * 60_000);
+    this.ready = true;
+  }
+
+  private async waitForHealth() {
     for (let attempt = 0; attempt < 60; attempt++) {
       try {
-        const response = await container.getTcpPort(port).fetch('http://container/internal/health', {
+        const response = await this.ctx.container!.getTcpPort(port).fetch('http://container/internal/health', {
           signal: AbortSignal.timeout(1_000),
         });
         await response.body?.cancel();
-        if (response.ok) {
-          // A test checkpoint is single-use. A later restart must not revive a removed account.
-          await this.ctx.storage.delete('pilot-snapshot');
-          this.ready = true;
-          return;
-        }
+        if (response.ok) return;
       } catch {
         // Wait for the listener, without retrying a user's request.
       }
       await scheduler.wait(250);
     }
-    throw new Error('Pilot container did not become ready');
+    throw new Error('Amazon MCP container did not become ready');
   }
+}
+
+async function readLimited(stream: ReadableStream<Uint8Array>, limit: number) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
+    if (size > limit) {
+      await stream.cancel().catch(() => {});
+      return undefined;
+    }
+    chunks.push(chunk);
+  }
+  const archive = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    archive.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return archive;
+}
+
+async function backupCipher(secret: string) {
+  const raw = Uint8Array.from(atob(secret), character => character.charCodeAt(0));
+  if (raw.byteLength !== 32) throw new Error('PROFILE_BACKUP_KEY must be 32 bytes, base64-encoded');
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function encrypt(secret: string, data: Uint8Array) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await backupCipher(secret), data));
+  const output = new Uint8Array(iv.byteLength + sealed.byteLength);
+  output.set(iv);
+  output.set(sealed, iv.byteLength);
+  return output;
+}
+
+async function decrypt(secret: string, data: Uint8Array) {
+  return new Uint8Array(await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: data.subarray(0, 12) }, await backupCipher(secret), data.subarray(12)));
 }
