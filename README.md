@@ -76,11 +76,23 @@ Access environment variables from the HTTP setup below, publish port 4318 to
 loopback, and attach a Docker volume at that directory. An unauthenticated
 request to `/mcp` should return HTTP 401.
 
-Cloudflare Containers use ephemeral local disks. The Docker volume verifies
-the Linux runtime locally. A Cloudflare pilot still needs a private staging
-hostname and a persistence test that signs in there, replaces the container,
-and reads orders through the restored profile. The cutover also needs to
-verify that a removed account cannot reappear from an older checkpoint.
+The Cloudflare pilot lives at `amazon-mcp-preview.aaronsapp.dev`. Create an
+owner-only Access application for the hostname with Managed OAuth and a second
+browser Access application matching `/setup` and `/setup/*`. Deploy with
+`AMAZON_PILOT_MCP_AUD` and `AMAZON_PILOT_SETUP_AUD` set to their audience tags
+using `npx cf deploy`.
+
+1. Open `/setup` and sign in to Amazon. The pilot keeps profiles in the Cloudflare
+   container. It enrolls separately from the Mac-hosted service.
+2. Add the pilot's `/mcp` URL to Claude as a custom OAuth connector and verify
+   an order read.
+3. Open `/setup/pilot` to snapshot and replace the running container. Repeat
+   the order read before signing in again.
+
+The test checkpoint is single-use. An ordinary idle stop can discard the
+pilot profile. A production deployment still needs durable storage across
+restarts and image upgrades, plus a policy for deleting historical copies of
+removed sessions.
 
 ### Remote: claude.ai, Claude mobile or Codex on another machine
 

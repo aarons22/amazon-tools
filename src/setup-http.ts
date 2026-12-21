@@ -48,7 +48,7 @@ export function setupHttp(
     message?: string;
   } | undefined;
 
-  return async (request: IncomingMessage, response: ServerResponse) => {
+  async function handle(request: IncomingMessage, response: ServerResponse) {
     remoteSetupHeaders(response);
     if (request.headers.host !== new URL(origin).host) return end(response, 403);
     const assertion = request.headers['cf-access-jwt-assertion'];
@@ -107,5 +107,6 @@ export function setupHttp(
     } catch {
       end(response, session?.browser ? 400 : 409);
     }
-  };
+  }
+  return { handle, active: () => Boolean(session && !session.message) };
 }

@@ -14,7 +14,7 @@ test('setup requires independent Access authorization and an enrollment session'
   const enrollment = Promise.withResolvers<void>();
   let origin: string;
   let setup: ReturnType<typeof setupHttp>;
-  const server = createServer((req, res) => void setup(req, res));
+  const server = createServer((req, res) => void setup.handle(req, res));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
