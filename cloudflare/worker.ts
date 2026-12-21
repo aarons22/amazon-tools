@@ -94,6 +94,13 @@ export class AmazonContainer extends DurableObject<Env> {
       const forwarded = new Request(url, request);
       forwarded.headers.set('Host', this.env.AMAZON_HOST);
       const response = await this.ctx.container!.getTcpPort(port).fetch(forwarded);
+      const events = response.headers.get('X-Pilot-Events');
+      if (events) {
+        console.info('Pilot setup events', events);
+        const stripped = new Response(response.body, response);
+        stripped.headers.delete('X-Pilot-Events');
+        return stripped;
+      }
       if (response.status >= 400 && response.status !== 409 &&
           (url.pathname === '/setup/input' || (url.pathname === '/setup/frame' && response.status !== 429))) {
         console.warn('Pilot setup relay HTTP status', url.pathname, response.status);

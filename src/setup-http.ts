@@ -8,6 +8,38 @@ import { desktopVerificationPage, openUsOrders, usIdentity, waitForMobileSignIn,
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
+const pilotEvents: string[] = [];
+function pilotEvent(event: string) {
+  pilotEvents.push(new Date().toISOString().slice(11, 19) + ' ' + event.slice(0, 160));
+  if (pilotEvents.length > 40) pilotEvents.shift();
+}
+function amazonPath(raw: string) {
+  const url = URL.parse(raw);
+  return url && /(^|\.)amazon\.com$/.test(url.hostname) ? url.hostname.split('.')[0] + url.pathname : undefined;
+}
+function watchPilotPage(page: Parameters<typeof remoteBrowser>[0]) {
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) pilotEvent('nav ' + (amazonPath(frame.url()) ?? 'other'));
+  });
+  page.on('response', response => {
+    const request = response.request();
+    const path = amazonPath(response.url());
+    if (path && request.method() === 'POST' && !path.startsWith('unagi') && !path.startsWith('fls')) {
+      pilotEvent('POST ' + path + ' ' + response.status() + (request.isNavigationRequest() ? ' nav' : ''));
+    }
+  });
+  page.on('requestfailed', request => {
+    const path = amazonPath(request.url());
+    if (path && ['document', 'xhr', 'fetch', 'script'].includes(request.resourceType())) {
+      pilotEvent('failed ' + request.method() + ' ' + path + ' ' + request.failure()?.errorText);
+    }
+  });
+  page.on('pageerror', error => pilotEvent('pageerror ' + error.name + ': ' + error.message.slice(0, 80)));
+  page.on('popup', () => pilotEvent('popup opened'));
+  page.on('dialog', dialog => pilotEvent('dialog ' + dialog.type()));
+  page.context().on('page', () => pilotEvent('new page'));
+}
+
 async function enrollRemote(
   root: string, signal: AbortSignal, show: (page: Parameters<typeof remoteBrowser>[0]) => () => void,
   viewport?: SetupViewport,
@@ -16,16 +48,7 @@ async function enrollRemote(
   let connected = false;
   try {
     await withUsSession(profile, signal, async (page, closeChrome, directory) => {
-      if (process.env.AMAZON_MCP_PILOT === '1') {
-        page.on('response', response => {
-          const request = response.request();
-          const url = new URL(response.url());
-          if (request.method() === 'POST' && request.isNavigationRequest() &&
-              url.origin === 'https://www.amazon.com' && url.pathname.startsWith('/ap/')) {
-            console.info('Pilot Amazon sign-in navigation HTTP status', response.status());
-          }
-        });
-      }
+      if (process.env.AMAZON_MCP_PILOT === '1') watchPilotPage(page);
       await openUsOrders(page);
       const hide = show(page);
       try {
@@ -112,6 +135,9 @@ export function setupHttp(
     }
     const current = session;
     if (!current.browser) return end(response, path === '/frame' ? 202 : 409);
+    if (pilotEvents.length && process.env.AMAZON_MCP_PILOT === '1') {
+      response.setHeader('X-Pilot-Events', pilotEvents.splice(0).join(' | ').replace(/[^\x20-\x7e]/g, '?'));
+    }
     try {
       await current.browser(path, request, response);
     } catch (error) {
