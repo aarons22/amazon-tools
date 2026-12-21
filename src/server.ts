@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
 import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
-import { aliasPattern, listAccounts, orderPattern, readAs, ReadError, settings } from './profile.ts';
+import { account as readAccount, aliasPattern, listAccounts, orderPattern, readAs, ReadError, settings } from './profile.ts';
 
 const mode = process.env.AMAZON_MCP_MODE ?? 'fixture';
 const live = mode === 'us';
@@ -44,12 +44,18 @@ const hints: Record<string, string> = {
 };
 
 function instructions(setupUrl?: string) {
+  const accountSelection = [
+    'Call list_accounts before an account-specific request. If exactly one account is enrolled, select it automatically.',
+    'If multiple accounts are enrolled and the user has not specified one, ask which account to use. If the user requests all accounts, present results separately for each account.',
+    'Use displayName (the saved email hint) in questions and result headings when available. Fall back to the nickname if no displayName is available, and include nicknames to distinguish duplicate display names. Use the alias field as the account argument in tool calls.',
+  ];
   if (setupUrl) return [
-    'Call list_accounts to find enrolled Amazon accounts before choosing a nickname.',
+    ...accountSelection,
     `If no accounts are listed, direct the user to ${setupUrl} to choose a nickname, click Connect Amazon, and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
     `To refresh an expired session, send the user to the same setup page and ask them to use the existing nickname. Never ask for an Amazon password in chat.`,
   ].join('\n');
   return [
+    ...accountSelection,
     `Each Amazon account is enrolled under a short alias, such as "personal", on the Mac that runs this server. You cannot enroll accounts through these tools.`,
     `To add an account: in a terminal on that Mac, in the amazon-tools project directory, run \`${setupCommand}\` with a new lowercase alias. A Chrome window opens; the person signs in to Amazon there, never in chat. Setup verifies Your Orders and closes Chrome.`,
     `To refresh an expired session (error sign_in_required), run the same setup command with the existing alias. Never ask for an Amazon password in chat.`,
@@ -90,11 +96,18 @@ function createServer(lifetime: AbortSignal, setupUrl?: string) {
     AbortSignal.any([signal, lifetime, AbortSignal.timeout(30_000)]);
 
   server.registerTool('list_accounts', {
-    description: 'List enrolled account nicknames (returned as aliases). Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
+    description: 'List enrolled accounts with nicknames (aliases) and optional email display names. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
     inputSchema: z.strictObject({}),
   }, () => respond(async () => {
-    const accounts = (await listAccounts(live ? usRoot : undefined))
-      .map(alias => ({ alias, marketplace: live ? 'amazon-us' : 'synthetic-us' }));
+    const root = live ? usRoot : undefined;
+    const accounts = await Promise.all((await listAccounts(root)).map(async alias => {
+      const displayName = (await readAccount(alias, root))?.emailHint;
+      return {
+        alias,
+        marketplace: live ? 'amazon-us' : 'synthetic-us',
+        ...(displayName ? { displayName } : {}),
+      };
+    }));
     if (accounts.length) return { accounts };
     return {
       accounts,

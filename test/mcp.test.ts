@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { enroll, readAs } from '../src/profile.ts';
+import { account, enroll, readAs, saveAccount } from '../src/profile.ts';
 import { fixture, oldOrder, recentOrder, privateMarker } from './fixture.ts';
 
 const december = { from: '2026-12-01', to: '2026-12-31' };
@@ -66,6 +66,9 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
         headless: true, onLoginReady: async page => page.getByRole('button', { name: 'Account ' + alias }).click(),
       });
     }
+    const firstAccount = await account('one', root);
+    assert(firstAccount);
+    await saveAccount('one', firstAccount.identity, root, 'first@example.test');
     const call = async (name: string, args = {}) => {
       const result = await client.callTool({ name, arguments: args });
       protocolResults.push(result);
@@ -79,11 +82,12 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
     };
 
     assert.match(client.getInstructions() ?? '', /npm run setup -- <alias>/);
+    assert.match(client.getInstructions() ?? '', /ask which account to use/);
     assert.doesNotMatch(client.getInstructions() ?? '', /AMAZON_MCP_ACCOUNTS/);
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(),
       ['find_refunds', 'get_order', 'list_accounts', 'list_orders']);
     assert.deepEqual((await positive('list_accounts')).accounts, [
-      { alias: 'one', marketplace: 'synthetic-us' }, { alias: 'two', marketplace: 'synthetic-us' },
+      { alias: 'one', marketplace: 'synthetic-us', displayName: 'first@example.test' }, { alias: 'two', marketplace: 'synthetic-us' },
     ]);
 
     const first = await positive('list_orders', { account: 'one', purchaseWindow: autumn });

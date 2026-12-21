@@ -212,7 +212,7 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
     </section>
     <section class="notice" aria-labelledby="session-heading">
       <h2 id="session-heading">Before you sign in</h2>
-      <p>Chrome saves a signed-in Amazon session on the host. If Chrome remembers one email from sign-in, the service saves it with the connection as an unverified hint. Anyone who gains access to that session could use it for broader access to your account, including actions beyond the connector’s read-only tools.</p>
+      <p>Chrome saves a signed-in Amazon session on the host. If Chrome remembers one email from sign-in, the service saves it as an unverified hint and shares it with your MCP client as the account display name. Anyone who gains access to that session could use it for broader access to your account, including actions beyond the connector’s read-only tools.</p>
       <p>This service is provided as-is, without warranties. Use it at your own risk. To the extent permitted by law, the operator disclaims liability for losses arising from your use of the service.</p>
     </section>
     <label class="nickname-label">Account nickname
