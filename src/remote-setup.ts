@@ -2,208 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Page } from 'playwright';
-
-const maxPasteLength = 1024;
-const script = String.raw`
-const base = location.pathname === '/setup' ? '/setup' : '';
-const storageKey = 'amazon-setup-session';
-let token = base ? sessionStorage.getItem(storageKey) : location.hash.slice(1);
-history.replaceState(null, '', base || '/');
-const form = document.querySelector('form');
-const connect = form.querySelector('button');
-const acknowledgment = form.elements.acknowledged;
-let submitting = false;
-function syncConnectButton() {
-  connect.disabled = submitting || !acknowledgment.checked;
-}
-acknowledgment.addEventListener('change', syncConnectButton);
-window.addEventListener('pageshow', syncConnectButton);
-syncConnectButton();
-const signIn = document.querySelector('#sign-in');
-const status = document.querySelector('#setup-status');
-const keyboard = document.querySelector('#remote-keyboard');
-const keyboardButton = document.querySelector('#open-keyboard');
-const touch = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
-form.hidden = !base || Boolean(token);
-signIn.hidden = !token;
-form.addEventListener('submit', async event => {
-  event.preventDefault();
-  if (submitting || !acknowledgment.checked) return;
-  submitting = true;
-  syncConnectButton();
-  try {
-    const main = document.querySelector('main');
-    const padding = parseFloat(getComputedStyle(main).paddingInlineStart);
-    const response = await fetch(base + '/start', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        acknowledged: acknowledgment.checked,
-        width: Math.round(main.clientWidth - 2 * padding),
-        height: Math.round(window.innerHeight * .82),
-        mobile: touch,
-      }),
-      redirect: 'manual',
-    });
-    if (!response.ok) {
-      const messages = {
-        400: 'Confirm you understand the session risk.',
-        401: 'Your setup authorization expired. Reload this page to sign in again.',
-        403: 'The setup request was rejected (403). Reload the setup page and try again.',
-        409: 'An enrollment is already running. Return to its tab or try again in about three minutes.',
-      };
-      status.textContent = response.type === 'opaqueredirect'
-        ? 'Cloudflare Access requires sign-in. Reload this page and try again.'
-        : messages[response.status] || 'Could not start setup (HTTP ' + response.status + ').';
-      return;
-    }
-    token = (await response.json()).token;
-    sessionStorage.setItem(storageKey, token);
-    form.hidden = true;
-    signIn.hidden = false;
-    status.textContent = 'Click inside the remote browser to sign in.';
-    refresh();
-  } catch {
-    status.textContent = 'Could not reach setup. Reload this page and try again.';
-  } finally {
-    submitting = false;
-    syncConnectButton();
-  }
-});
-const screen = document.createElement('img');
-screen.hidden = true;
-screen.tabIndex = 0;
-screen.alt = 'Remote Amazon browser';
-signIn.append(screen);
-let previous;
-let running = true;
-const authorization = () => base ? {'X-Setup-Session': token} : {Authorization: 'Bearer ' + token};
-async function refresh() {
-  try {
-    const response = await fetch(base + '/frame', {headers: authorization()});
-    if (response.status === 202) {
-      status.textContent = previous ? 'Verifying your Amazon account…' : 'Starting Chrome and opening Amazon…';
-      screen.hidden = true;
-      screen.removeAttribute('src');
-      setTimeout(refresh, 500);
-      return;
-    }
-    if (response.status === 409 && base && response.headers.get('Content-Type')?.includes('application/json')) {
-      const result = await response.json();
-      signIn.hidden = true;
-      status.textContent = result.message;
-      screen.hidden = true;
-      screen.removeAttribute('src');
-      if (previous) URL.revokeObjectURL(previous);
-      sessionStorage.removeItem(storageKey);
-      running = false;
-      return;
-    }
-    if (base && (response.status === 409 || response.status === 429)) {
-      setTimeout(refresh, 500);
-      return;
-    }
-    if (!response.ok) {
-      if (base && response.status === 403) {
-        sessionStorage.removeItem(storageKey);
-        token = null;
-        signIn.hidden = true;
-        form.hidden = false;
-        syncConnectButton();
-        status.textContent = 'The previous enrollment ended. Click Connect Amazon to start again.';
-        return;
-      }
-      status.textContent = response.status === 409
-        ? 'Setup is finishing. Check the host terminal for the result.'
-        : 'This setup link is unavailable.';
-      running = false;
-      return;
-    }
-    const next = URL.createObjectURL(await response.blob());
-    screen.src = next;
-    screen.hidden = false;
-    if (!previous) keyboardButton.hidden = !touch;
-    if (!previous) status.textContent = touch
-      ? 'Tap a field in Amazon, then tap Open keyboard to enter text.'
-      : 'Click inside the remote browser to type or paste.';
-    if (previous) URL.revokeObjectURL(previous);
-    previous = next;
-  } catch {
-    status.textContent = 'The setup connection closed. Check the host terminal for the result.';
-    running = false;
-  }
-  if (running) setTimeout(refresh, 250);
-}
-let pending = Promise.resolve();
-function input(event) {
-  if (!running) return;
-  pending = pending.then(async () => {
-    if (!running) return;
-    const response = await fetch(base + '/input', {
-      method: 'POST', headers: {...authorization(), 'Content-Type': 'application/json'},
-      body: JSON.stringify(event),
-    });
-    if (!response.ok && response.status !== 409) status.textContent = 'Input failed. Try again.';
-  }).catch(() => { status.textContent = 'The setup connection closed.'; });
-}
-screen.addEventListener('click', event => {
-  const rect = screen.getBoundingClientRect();
-  input({x: (event.clientX - rect.left - screen.clientLeft) / screen.clientWidth,
-    y: (event.clientY - rect.top - screen.clientTop) / screen.clientHeight});
-  if (!touch) screen.focus();
-});
-keyboardButton.addEventListener('click', () => {
-  keyboard.focus({preventScroll: true});
-});
-keyboard.addEventListener('beforeinput', event => {
-  if (event.inputType === 'insertCompositionText') return;
-  if (event.inputType === 'deleteContentBackward') {
-    event.preventDefault();
-    input({key: 'Backspace'});
-  } else if (event.inputType === 'insertLineBreak') {
-    event.preventDefault();
-    input({key: 'Enter'});
-  }
-});
-keyboard.addEventListener('input', event => {
-  if (event.isComposing) return;
-  if (keyboard.value) input({text: keyboard.value.slice(0, ${maxPasteLength})});
-  keyboard.value = '';
-});
-let touchStart;
-screen.addEventListener('touchstart', event => {
-  if (event.touches.length === 1) touchStart = event.touches[0].clientY;
-}, {passive: true});
-screen.addEventListener('touchend', event => {
-  if (touchStart === undefined) return;
-  const distance = touchStart - event.changedTouches[0].clientY;
-  touchStart = undefined;
-  if (Math.abs(distance) < 12) return;
-  event.preventDefault();
-  input({scroll: Math.max(-600, Math.min(600, distance * 1.5))});
-}, {passive: false});
-screen.addEventListener('touchcancel', () => { touchStart = undefined; });
-screen.addEventListener('keydown', event => {
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  event.preventDefault();
-  input({key: event.key, shift: event.shiftKey});
-});
-document.addEventListener('paste', event => {
-  if (!token || !running || document.activeElement !== screen && document.activeElement !== keyboard) return;
-  const text = event.clipboardData?.getData('text/plain');
-  if (!text) return;
-  event.preventDefault();
-  if (text.length > ${maxPasteLength}) {
-    status.textContent = 'Paste up to ${maxPasteLength} characters at a time.';
-    return;
-  }
-  input({text});
-});
-screen.addEventListener('wheel', event => {
-  event.preventDefault();
-  input({scroll: Math.max(-600, Math.min(600, event.deltaY))});
-}, {passive: false});
-if (token) refresh();
-`;
+import { maxPasteLength, remoteKeys, setupScript } from './remote-setup-client.ts';
 
 const html = (base: string) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -273,8 +72,7 @@ img:not([hidden]) { display: block; width: 100%; touch-action: none; border: 1px
 </main>
 <script src="${base}/setup.js" defer></script></html>`;
 
-const keys = new Set(['Tab', 'Enter', 'Backspace', 'Delete', 'Escape', 'ArrowLeft', 'ArrowRight',
-  'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
 
 export function remoteSetupHeaders(res: ServerResponse) {
   res.setHeader('Cache-Control', 'no-store');
@@ -286,7 +84,7 @@ export function remoteSetupHeaders(res: ServerResponse) {
 
 export function serveRemoteSetupPage(path: string, base: string, res: ServerResponse) {
   res.setHeader('Content-Type', path === '/setup.js' ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8');
-  res.end(path === '/setup.js' ? script : html(base));
+  res.end(path === '/setup.js' ? setupScript : html(base));
 }
 
 export const end = (res: ServerResponse, status: number) => { res.statusCode = status; res.end(); };
@@ -300,10 +98,13 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
       if (framePending) return end(res, 429);
       framePending = true;
       try {
-        const frame = await page.screenshot({ type: 'jpeg', quality: 75, caret: 'initial', timeout: 3_000 });
+        const frame = await page.screenshot({ type: 'jpeg', quality: 75, caret: 'initial', timeout: 8_000 });
         if (!active()) return end(res, 409);
         res.setHeader('Content-Type', 'image/jpeg');
         return res.end(frame);
+      } catch {
+        if (!active()) return end(res, 409);
+        return end(res, 503);
       } finally {
         framePending = false;
       }
@@ -323,7 +124,7 @@ export function remoteBrowser(page: Page, origin: string, active: () => boolean,
       const event = JSON.parse(Buffer.concat(chunks).toString());
       if (!active()) return end(res, 409);
       if (!event || typeof event !== 'object') return end(res, 400);
-      if (typeof event.key === 'string' && keys.has(event.key)) {
+      if (typeof event.key === 'string' && remoteKeys.has(event.key)) {
         await page.keyboard.press(event.shift === true ? 'Shift+' + event.key : event.key);
       } else if (typeof event.key === 'string' && [...event.key].length === 1) {
         await page.keyboard.insertText(event.key);
@@ -366,7 +167,9 @@ export async function withRemoteSetup<T>(
     void browser(req.url ?? '', req, res).catch(() => end(res, active ? 400 : 409));
   });
 
-  server.listen(port, '127.0.0.1');
+  // Docker publishes the port only on the host's loopback (see `npm run debug:setup`), so the
+  // container listens on all interfaces while the page origin stays http://127.0.0.1:<port>.
+  server.listen(port, process.env.AMAZON_MCP_REMOTE_SETUP_BIND === 'container' ? '0.0.0.0' : '127.0.0.1');
   try {
     await once(server, 'listening');
     const address = server.address();

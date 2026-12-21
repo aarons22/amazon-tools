@@ -21,6 +21,8 @@ function failure(response: ServerResponse, status: number, message: string) {
 }
 
 export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: string, profileRoot?: string) => McpServer) {
+  const host = process.env.AMAZON_MCP_HTTP_HOST ?? '127.0.0.1';
+  if (host !== '127.0.0.1' && host !== '0.0.0.0') throw new Error('invalid_http_host');
   const teamDomain = process.env.AMAZON_MCP_ACCESS_TEAM_DOMAIN ?? '';
   const audience = process.env.AMAZON_MCP_ACCESS_AUD ?? '';
   if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(teamDomain)) throw new Error('invalid_access_team_domain');
@@ -45,9 +47,14 @@ export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: stri
     [path, { type, body: await readFile(new URL(file, assets)) }] as const)));
 
   const http = createServer(async (request, response) => {
+    // Container lifecycle checks from the Cloudflare Worker. The Worker never forwards /internal paths.
+    if (process.env.AMAZON_MCP_CONTAINER === '1' && request.method === 'GET') {
+      if (request.url === '/internal/health') return response.writeHead(204).end();
+      if (request.url === '/internal/idle') return response.writeHead(setup?.active() ? 409 : 204).end();
+    }
     if (setup && (request.url === '/setup' || request.url?.startsWith('/setup/'))) {
       try {
-        await setup(request, response);
+        await setup.handle(request, response);
       } catch {
         if (!response.headersSent) failure(response, 400, 'Setup request failed');
         else response.destroy();
@@ -96,7 +103,7 @@ export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: stri
   http.headersTimeout = 10_000;
   await new Promise<void>((resolve, reject) => {
     http.once('error', reject);
-    http.listen(4318, '127.0.0.1', resolve);
+    http.listen(4318, host, resolve);
   });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
@@ -105,5 +112,5 @@ export async function startHttp(createMcp: (signal: AbortSignal, setupUrl?: stri
       http.closeAllConnections();
     });
   }
-  console.error('MCP listening on 127.0.0.1:4318');
+  console.error(`MCP listening on ${host}:4318`);
 }

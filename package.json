@@ -11,6 +11,7 @@
     "package:claude": "sh scripts/package-claude.sh",
     "setup": "node src/setup.ts",
     "setup:us": "node src/setup-us.ts",
+    "debug:setup": "sh scripts/debug-setup.sh",
     "fixture": "node test/fixture.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
@@ -22,7 +23,11 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.1",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@types/node": "24.19.4",
-    "typescript": "7.0.2"
+    "cf": "1.2.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.5"
   }
 }

@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { accessVerifier, AccessIdentity } from './access.ts';
-import { desktopVerificationPage, openUsOrders, usIdentity, waitForMobileSignIn, waitForUsOrders, withUsSession, type SetupViewport } from './amazon/us-session.ts';
+import { declinePasskeyPrompts, desktopVerificationPage, openUsOrders, usIdentity, waitForMobileSignIn, waitForUsOrders, withUsSession, type SetupViewport } from './amazon/us-session.ts';
 import { parseUsOrderHistory } from './amazon/us-order-history.ts';
 import { end, remoteBrowser, remoteSetupHeaders, serveRemoteSetupPage } from './remote-setup.ts';
 
@@ -16,6 +16,7 @@ async function enrollRemote(
   let connected = false;
   try {
     await withUsSession(profile, signal, async (page, closeChrome, directory) => {
+      await declinePasskeyPrompts(page);
       await openUsOrders(page);
       const hide = show(page);
       try {
@@ -48,7 +49,7 @@ export function setupHttp(
     message?: string;
   } | undefined;
 
-  return async (request: IncomingMessage, response: ServerResponse) => {
+  async function handle(request: IncomingMessage, response: ServerResponse) {
     remoteSetupHeaders(response);
     if (request.headers.host !== new URL(origin).host) return end(response, 403);
     const assertion = request.headers['cf-access-jwt-assertion'];
@@ -107,5 +108,6 @@ export function setupHttp(
     } catch {
       end(response, session?.browser ? 400 : 409);
     }
-  };
+  }
+  return { handle, active: () => Boolean(session && !session.message) };
 }
