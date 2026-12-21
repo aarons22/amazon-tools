@@ -28,12 +28,13 @@ test('setup requires independent Access authorization and an enrollment session'
     assert.match(await page.text(), /Connect Amazon/);
     assert.equal(page.headers.get('Cache-Control'), 'no-store');
 
-    const start = (source: string) => fetch(origin + '/setup/start', {
+    const start = (source: string, acknowledged = true) => fetch(origin + '/setup/start', {
       method: 'POST',
       headers: { ...access, Origin: source, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ alias: 'personal' }),
+      body: JSON.stringify({ alias: 'personal', acknowledged }),
     });
     assert.equal((await start('https://other.example')).status, 403);
+    assert.equal((await start(origin, false)).status, 400);
     const response = await start(origin);
     assert.equal(response.status, 200);
     const { token } = await response.json();

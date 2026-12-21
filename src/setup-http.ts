@@ -48,8 +48,8 @@ export function setupHttp(
         body += chunk.toString();
         if (body.length > 512) return end(response, 413);
       }
-      const alias = JSON.parse(body)?.alias;
-      if (typeof alias !== 'string' || !aliasPattern.test(alias)) return end(response, 400);
+      const { alias, acknowledged } = JSON.parse(body) ?? {};
+      if (acknowledged !== true || typeof alias !== 'string' || !aliasPattern.test(alias)) return end(response, 400);
       if (shutdown.aborted || (session && !session.message)) return end(response, 409);
       const current: NonNullable<typeof session> = { token: randomBytes(32).toString('base64url') };
       session = current;

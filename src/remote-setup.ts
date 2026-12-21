@@ -10,7 +10,10 @@ const storageKey = 'amazon-setup-session';
 let token = base ? sessionStorage.getItem(storageKey) : location.hash.slice(1);
 history.replaceState(null, '', base || '/');
 const form = document.querySelector('form');
+const signIn = document.querySelector('#sign-in');
+const status = document.querySelector('#setup-status');
 form.hidden = !base || Boolean(token);
+signIn.hidden = !token;
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const button = form.querySelector('button');
@@ -18,12 +21,12 @@ form.addEventListener('submit', async event => {
   try {
     const response = await fetch(base + '/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({alias: form.elements.alias.value}),
+      body: JSON.stringify({alias: form.elements.alias.value, acknowledged: form.elements.acknowledged.checked}),
       redirect: 'manual',
     });
     if (!response.ok) {
       const messages = {
-        400: 'Use a lowercase alias with letters, numbers, or hyphens.',
+        400: 'Check the account alias and confirm you understand the session risk.',
         401: 'Your setup authorization expired. Reload this page to sign in again.',
         403: 'The setup request was rejected (403). Reload the setup page and try again.',
         409: 'An enrollment is already running. Return to its tab or try again in about three minutes.',
@@ -37,6 +40,7 @@ form.addEventListener('submit', async event => {
     token = (await response.json()).token;
     sessionStorage.setItem(storageKey, token);
     form.hidden = true;
+    signIn.hidden = false;
     status.textContent = 'Click inside the remote browser to sign in.';
     refresh();
   } catch {
@@ -44,8 +48,11 @@ form.addEventListener('submit', async event => {
     button.disabled = false;
   }
 });
-const screen = document.querySelector('img');
-const status = document.querySelector('p');
+const screen = document.createElement('img');
+screen.hidden = true;
+screen.tabIndex = 0;
+screen.alt = 'Remote Amazon browser';
+signIn.append(screen);
 let previous;
 let running = true;
 const authorization = () => base ? {'X-Setup-Session': token} : {Authorization: 'Bearer ' + token};
@@ -61,6 +68,7 @@ async function refresh() {
     }
     if (response.status === 409 && base && response.headers.get('Content-Type')?.includes('application/json')) {
       const result = await response.json();
+      signIn.hidden = true;
       status.textContent = result.message;
       screen.hidden = true;
       screen.removeAttribute('src');
@@ -77,6 +85,7 @@ async function refresh() {
       if (base && response.status === 403) {
         sessionStorage.removeItem(storageKey);
         token = null;
+        signIn.hidden = true;
         form.hidden = false;
         form.querySelector('button').disabled = false;
         status.textContent = 'The previous enrollment ended. Click Connect Amazon to start again.';
@@ -143,12 +152,72 @@ if (token) refresh();
 const html = (base: string) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Amazon account setup</title>
-<style>body{font:16px system-ui;max-width:1200px;margin:24px auto;padding:0 16px}
-img:not([hidden]){display:block;max-width:100%;border:1px solid #888}img:focus{outline:2px solid #1769aa}</style>
-<h1>Amazon account setup</h1>
-<form hidden><label>Account alias <input name="alias" required pattern="[a-z][a-z0-9\\-]{0,39}" value="personal"></label> <button>Connect Amazon</button></form>
-<p aria-live="polite"></p>
-<img hidden tabindex="0" alt="Remote sign-in browser"><script src="${base}/setup.js" defer></script></html>`;
+<style>
+:root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #172536; background: #f4f6f8; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 78rem; margin: auto; padding: clamp(1.25rem, 4vw, 3.5rem); }
+header, form, #setup-status { max-width: 43rem; margin-inline: auto; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.08; letter-spacing: -.045em; margin: 0; }
+h2 { font-size: 1.15rem; margin: 0 0 .45rem; }
+p { margin: .55rem 0; }
+header p, .hint { color: #46576a; }
+form { margin-block-start: 1.5rem; }
+.scope { padding: 1.25rem; background: #fff; border: 1px solid #d9e0e7; border-radius: .75rem; }
+ul { margin: .65rem 0 0; padding-inline-start: 1.25rem; }
+li + li { margin-top: .25rem; }
+code { font-size: .84em; color: #354b65; overflow-wrap: anywhere; }
+.notice { margin-block: 1rem; padding: 1rem 1.25rem; background: #fff4db; border: 1px solid #dfc185; border-radius: .75rem; }
+.alias-label { display: block; font-weight: 650; }
+input, button { font: inherit; }
+input[name="alias"] { display: block; margin-block: .35rem; width: min(100%, 22rem); border: 1px solid #8192a5; padding: .65rem .8rem; border-radius: .45rem; background: #fff; color: inherit; }
+.confirm { display: flex; gap: .65rem; align-items: baseline; margin-block: 1rem; }
+.confirm input { width: 1rem; height: 1rem; flex: 0 0 auto; accent-color: #174d78; }
+button { padding: .7rem 1.15rem; border: 0; border-radius: .5rem; color: #fff; background: #174d78; font-weight: 650; cursor: pointer; }
+button:hover { background: #103b5e; }
+button:disabled { opacity: .65; cursor: wait; }
+:focus-visible { outline: 3px solid #286d9f; outline-offset: 3px; }
+#setup-status { margin-block: 1rem; }
+#setup-status:not(:empty) { padding: .75rem 1rem; border: 1px solid #a9c8de; border-radius: .5rem; background: #e8f1f8; }
+#sign-in { margin-block-start: 1.5rem; }
+img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; border-radius: .5rem; }
+</style>
+<main>
+  <header>
+    <h1>Connect your Amazon account</h1>
+    <p>Sign in to Amazon so your MCP client can look up orders and payments on your behalf.</p>
+  </header>
+  <form hidden>
+    <section class="scope" aria-labelledby="scope-heading">
+      <h2 id="scope-heading">What the connector can read</h2>
+      <ul>
+        <li>Enrolled account aliases <code>list_accounts</code></li>
+        <li>Order history <code>list_orders</code></li>
+        <li>Order details and shipment status <code>get_order</code></li>
+        <li>Payment history <code>list_transactions</code></li>
+        <li>Refunds <code>find_refunds</code></li>
+      </ul>
+      <p>The service also checks your Amazon profile to verify the account. Its tools are read-only and do not place orders, change settings, or access unrelated parts of your account.</p>
+    </section>
+    <section class="notice" aria-labelledby="session-heading">
+      <h2 id="session-heading">Before you sign in</h2>
+      <p>Chrome saves a signed-in Amazon session on the host. Anyone who gains access to that session could use it for broader access to your account, including actions beyond the connector’s read-only tools.</p>
+      <p>This service is provided as-is, without warranties. Use it at your own risk. To the extent permitted by law, the operator disclaims liability for losses arising from your use of the service.</p>
+    </section>
+    <label class="alias-label">Account alias
+      <input name="alias" required pattern="[a-z][a-z0-9\\-]{0,39}" value="personal" aria-describedby="alias-hint">
+    </label>
+    <p class="hint" id="alias-hint">Reuse your alias if you’re renewing an existing connection.</p>
+    <label class="confirm"><input type="checkbox" name="acknowledged" required> <span>I understand what the service reads and the risks of saving my Amazon session.</span></label>
+    <button>Connect Amazon</button>
+  </form>
+  <p id="setup-status" role="status"></p>
+  <section id="sign-in" hidden aria-labelledby="sign-in-heading">
+    <h2 id="sign-in-heading">Sign in to Amazon</h2>
+    <p class="hint">Enter credentials and any verification code in the remote browser below. Chrome will keep the signed-in session on the host.</p>
+  </section>
+</main>
+<script src="${base}/setup.js" defer></script></html>`;
 
 const keys = new Set(['Tab', 'Enter', 'Backspace', 'Delete', 'Escape', 'ArrowLeft', 'ArrowRight',
   'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
