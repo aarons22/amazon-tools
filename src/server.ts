@@ -45,9 +45,9 @@ const hints: Record<string, string> = {
 
 function instructions(setupUrl?: string) {
   if (setupUrl) return [
-    'Call list_accounts to find enrolled Amazon accounts before choosing an alias.',
-    `If no accounts are listed, direct the user to ${setupUrl} to choose an alias, click Connect Amazon, and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
-    `To refresh an expired session, send the user to the same setup page and ask them to use the existing alias. Never ask for an Amazon password in chat.`,
+    'Call list_accounts to find enrolled Amazon accounts before choosing a nickname.',
+    `If no accounts are listed, direct the user to ${setupUrl} to choose a nickname, click Connect Amazon, and complete Amazon sign-in in the browser. Call list_accounts again after they finish.`,
+    `To refresh an expired session, send the user to the same setup page and ask them to use the existing nickname. Never ask for an Amazon password in chat.`,
   ].join('\n');
   return [
     `Each Amazon account is enrolled under a short alias, such as "personal", on the Mac that runs this server. You cannot enroll accounts through these tools.`,
@@ -64,7 +64,7 @@ async function toolResult(work: () => Promise<Record<string, unknown>>, setupUrl
   } catch (error) {
     const hint = error instanceof ReadError && setupUrl &&
       (error.message === 'sign_in_required' || error.message === 'account_not_enrolled')
-      ? `Open ${setupUrl}, use the same alias, and complete Amazon sign-in in the browser.`
+      ? `Open ${setupUrl}, use the same nickname, and complete Amazon sign-in in the browser.`
       : error instanceof ReadError ? hints[error.message] : undefined;
     return {
       isError: true,
@@ -90,7 +90,7 @@ function createServer(lifetime: AbortSignal, setupUrl?: string) {
     AbortSignal.any([signal, lifetime, AbortSignal.timeout(30_000)]);
 
   server.registerTool('list_accounts', {
-    description: 'List enrolled account aliases. Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
+    description: 'List enrolled account nicknames (returned as aliases). Does not check session status. Accounts are added outside these tools; see the server instructions.', annotations,
     inputSchema: z.strictObject({}),
   }, () => respond(async () => {
     const accounts = (await listAccounts(live ? usRoot : undefined))
@@ -99,7 +99,7 @@ function createServer(lifetime: AbortSignal, setupUrl?: string) {
     return {
       accounts,
       message: setupUrl
-        ? `No Amazon accounts are enrolled. Open ${setupUrl}, choose an alias, and click Connect Amazon. Then ask again.`
+        ? `No Amazon accounts are enrolled. Open ${setupUrl}, choose a nickname, and click Connect Amazon. Then ask again.`
         : `No accounts are enrolled. On the server, run ${setupCommand} to enroll an account.`,
       ...(setupUrl ? { setupUrl } : {}),
     };

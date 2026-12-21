@@ -115,7 +115,7 @@ node src/server.ts --http
 #### Browser enrollment on the MCP hostname
 
 Open `https://amazon-mcp.aaronsapp.dev/setup`, sign in through Cloudflare Access,
-and choose **Connect Amazon**. Use the same alias when renewing a session.
+choose a nickname, and click **Connect Amazon**. Use the same nickname when renewing a session.
 Complete the Amazon sign-in in the remote Chrome view and wait for the
 enrollment result.
 
