@@ -16,6 +16,16 @@ async function enrollRemote(
   let connected = false;
   try {
     await withUsSession(profile, signal, async (page, closeChrome, directory) => {
+      if (process.env.AMAZON_MCP_PILOT === '1') {
+        page.on('response', response => {
+          const request = response.request();
+          const url = new URL(response.url());
+          if (request.method() === 'POST' && request.isNavigationRequest() &&
+              url.origin === 'https://www.amazon.com' && url.pathname.startsWith('/ap/')) {
+            console.info('Pilot Amazon sign-in navigation HTTP status', response.status());
+          }
+        });
+      }
       await openUsOrders(page);
       const hide = show(page);
       try {
@@ -104,7 +114,10 @@ export function setupHttp(
     if (!current.browser) return end(response, path === '/frame' ? 202 : 409);
     try {
       await current.browser(path, request, response);
-    } catch {
+    } catch (error) {
+      if (process.env.AMAZON_MCP_PILOT === '1') {
+        console.warn('Pilot setup relay failed', path, error instanceof Error ? error.name : typeof error);
+      }
       end(response, session?.browser ? 400 : 409);
     }
   }

@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { accessVerifier } from '../src/access.ts';
+import { setupScript } from '../src/remote-setup-client.ts';
 
 interface Env {
   AMAZON_HOST: string;
@@ -37,6 +38,15 @@ export default {
     const assertion = request.headers.get('Cf-Access-Jwt-Assertion') ?? undefined;
     if (!await (setup ? verifiers.setup : verifiers.mcp)(assertion)) {
       return new Response('Cloudflare Access sign-in required', { status: 401 });
+    }
+    if (pathname === '/setup/setup.js' && request.method === 'GET') {
+      return new Response(setupScript, {
+        headers: {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     }
     const container = env.AMAZON_CONTAINER.getByName('pilot-frame-v2');
     if (pathname === pilotPath && request.method === 'GET') {
@@ -84,8 +94,9 @@ export class AmazonContainer extends DurableObject<Env> {
       const forwarded = new Request(url, request);
       forwarded.headers.set('Host', this.env.AMAZON_HOST);
       const response = await this.ctx.container!.getTcpPort(port).fetch(forwarded);
-      if (url.pathname === '/setup/frame' && response.status >= 400 && response.status !== 409 && response.status !== 429) {
-        console.warn('Pilot setup frame HTTP status', response.status);
+      if (response.status >= 400 && response.status !== 409 &&
+          (url.pathname === '/setup/input' || (url.pathname === '/setup/frame' && response.status !== 429))) {
+        console.warn('Pilot setup relay HTTP status', url.pathname, response.status);
       }
       return response;
     } catch {
