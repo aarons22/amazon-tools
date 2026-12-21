@@ -10,14 +10,24 @@ const storageKey = 'amazon-setup-session';
 let token = base ? sessionStorage.getItem(storageKey) : location.hash.slice(1);
 history.replaceState(null, '', base || '/');
 const form = document.querySelector('form');
+const connect = form.querySelector('button');
+const acknowledgment = form.elements.acknowledged;
+let submitting = false;
+function syncConnectButton() {
+  connect.disabled = submitting || !acknowledgment.checked;
+}
+acknowledgment.addEventListener('change', syncConnectButton);
+window.addEventListener('pageshow', syncConnectButton);
+syncConnectButton();
 const signIn = document.querySelector('#sign-in');
 const status = document.querySelector('#setup-status');
 form.hidden = !base || Boolean(token);
 signIn.hidden = !token;
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  const button = form.querySelector('button');
-  button.disabled = true;
+  if (submitting || !acknowledgment.checked) return;
+  submitting = true;
+  syncConnectButton();
   try {
     const response = await fetch(base + '/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -34,7 +44,6 @@ form.addEventListener('submit', async event => {
       status.textContent = response.type === 'opaqueredirect'
         ? 'Cloudflare Access requires sign-in. Reload this page and try again.'
         : messages[response.status] || 'Could not start setup (HTTP ' + response.status + ').';
-      button.disabled = false;
       return;
     }
     token = (await response.json()).token;
@@ -45,7 +54,9 @@ form.addEventListener('submit', async event => {
     refresh();
   } catch {
     status.textContent = 'Could not reach setup. Reload this page and try again.';
-    button.disabled = false;
+  } finally {
+    submitting = false;
+    syncConnectButton();
   }
 });
 const screen = document.createElement('img');
@@ -87,7 +98,7 @@ async function refresh() {
         token = null;
         signIn.hidden = true;
         form.hidden = false;
-        form.querySelector('button').disabled = false;
+        syncConnectButton();
         status.textContent = 'The previous enrollment ended. Click Connect Amazon to start again.';
         return;
       }
@@ -175,7 +186,7 @@ input[name="nickname"] { display: block; margin-block: .35rem; width: min(100%, 
 .confirm input { width: 1rem; height: 1rem; flex: 0 0 auto; accent-color: #174d78; }
 button { padding: .7rem 1.15rem; border: 0; border-radius: .5rem; color: #fff; background: #174d78; font-weight: 650; cursor: pointer; }
 button:hover { background: #103b5e; }
-button:disabled { opacity: .65; cursor: wait; }
+button:disabled { opacity: .65; cursor: not-allowed; }
 :focus-visible { outline: 3px solid #286d9f; outline-offset: 3px; }
 #setup-status { margin-block: 1rem; }
 #setup-status:not(:empty) { padding: .75rem 1rem; border: 1px solid #a9c8de; border-radius: .5rem; background: #e8f1f8; }
@@ -209,7 +220,7 @@ img:not([hidden]) { display: block; width: 100%; border: 1px solid #8192a5; bord
     </label>
     <p class="hint" id="nickname-hint">Use lowercase letters, numbers, or hyphens, starting with a letter. Reuse the same nickname to renew a connection.</p>
     <label class="confirm"><input type="checkbox" name="acknowledged" required> <span>I understand what the service reads and the risks of saving my Amazon session.</span></label>
-    <button>Connect Amazon</button>
+    <button disabled>Connect Amazon</button>
   </form>
   <p id="setup-status" role="status"></p>
   <section id="sign-in" hidden aria-labelledby="sign-in-heading">
