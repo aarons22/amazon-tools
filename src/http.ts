@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { setupHttp } from './setup-http.ts';
 import { accessVerifier } from './access.ts';
 
 const allowedOrigins = new Set(['https://claude.ai', 'https://claude.com']);
@@ -25,10 +26,31 @@ export async function startHttp(createMcp: (signal: AbortSignal) => McpServer) {
   if (!/^[a-f0-9]{64}$/.test(audience)) throw new Error('invalid_access_audience');
   const verifyAccess = accessVerifier({ teamDomain, audience });
 
+  const shutdown = new AbortController();
+  const setupOrigin = process.env.AMAZON_MCP_SETUP_ORIGIN;
+  const setupAudience = process.env.AMAZON_MCP_SETUP_ACCESS_AUD;
+  if ((setupOrigin || setupAudience) && (
+    !setupOrigin || !/^https:\/\/[a-z0-9.-]+$/.test(setupOrigin) ||
+    !setupAudience || !/^[a-f0-9]{64}$/.test(setupAudience) || setupAudience === audience ||
+    process.env.AMAZON_MCP_MODE !== 'us'
+  )) throw new Error('invalid_setup_access_configuration');
+  const setup = setupOrigin && setupAudience
+    ? setupHttp(setupOrigin, accessVerifier({ teamDomain, audience: setupAudience }), shutdown.signal)
+    : undefined;
+
   const icons = new Map(await Promise.all(Object.entries(iconFiles).map(async ([path, [file, type]]) =>
     [path, { type, body: await readFile(new URL(file, assets)) }] as const)));
 
   const http = createServer(async (request, response) => {
+    if (setup && (request.url === '/setup' || request.url?.startsWith('/setup/'))) {
+      try {
+        await setup(request, response);
+      } catch {
+        if (!response.headersSent) failure(response, 400, 'Setup request failed');
+        else response.destroy();
+      }
+      return;
+    }
     const icon = request.method === 'GET' ? icons.get(request.url?.split('?')[0] ?? '') : undefined;
     if (icon) {
       response.writeHead(200, { 'Content-Type': icon.type, 'Cache-Control': 'public, max-age=86400' });
@@ -74,6 +96,7 @@ export async function startHttp(createMcp: (signal: AbortSignal) => McpServer) {
   });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
+      shutdown.abort();
       http.close();
       http.closeAllConnections();
     });

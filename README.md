@@ -112,6 +112,32 @@ AMAZON_MCP_ACCESS_AUD=<aud tag> \
 node src/server.ts --http
 ```
 
+#### Browser enrollment on the MCP hostname
+
+Open `https://amazon-mcp.aaronsapp.dev/setup`, sign in through Cloudflare Access,
+and choose **Connect Amazon**. Use the same alias when renewing a session.
+Complete the Amazon sign-in in the remote Chrome view and wait for the
+enrollment result.
+
+To enable the route, create a separate self-hosted Access application covering
+both `amazon-mcp.aaronsapp.dev/setup` and `amazon-mcp.aaronsapp.dev/setup/*`.
+Give it an Allow policy for the specific administrator identity and use
+standard browser sign-in. Keep the existing hostname-wide MCP Access
+application and Managed OAuth configuration for discovery and `/mcp`.
+
+Add this ingress rule before the tunnel's fallback rule:
+
+```yaml
+  - hostname: amazon-mcp.aaronsapp.dev
+    path: ^/setup(/.*)?$
+    service: http://127.0.0.1:4318
+```
+
+Set `AMAZON_MCP_SETUP_ORIGIN=https://amazon-mcp.aaronsapp.dev` and
+`AMAZON_MCP_SETUP_ACCESS_AUD` to the setup application's audience tag when
+starting the US HTTP server. The setup audience must differ from the MCP
+audience. Restart the server and tunnel after changing their configuration.
+
 Anyone who passes your Access policy can use every enrolled account. To add an account, run `npm run setup:us -- <alias>` on the Mac. As soon as setup succeeds, the account appears in `list_accounts` without a server restart or client reconnect.
 
 **Add the connector** using the URL `https://amazon-mcp.example.com/mcp`. Each client opens a browser to sign in with Cloudflare Access:
