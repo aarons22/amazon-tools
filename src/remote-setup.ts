@@ -93,13 +93,25 @@ async function probePage(page: Page, observe: (event: string) => void, x?: numbe
   try {
     const summary = await Promise.race([
       page.evaluate(point => {
+        const w = window as typeof window & { pilotSeen?: string[] };
+        if (!w.pilotSeen) {
+          w.pilotSeen = [];
+          for (const type of ['keydown', 'beforeinput', 'mousedown', 'pointerdown', 'click', 'submit']) {
+            window.addEventListener(type, event => {
+              setTimeout(() => w.pilotSeen!.push(type + (event.isTrusted ? '' : '(untrusted)') +
+                (event.defaultPrevented ? '(prevented)' : '')), 0);
+            }, true);
+          }
+        }
+        const seen = w.pilotSeen.splice(0).join(',') || 'none';
+        const field = document.activeElement instanceof HTMLInputElement ? document.activeElement.value.length : -1;
         const name = (el: Element | null) => el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
           (el.getAttribute('type') ? '[' + el.getAttribute('type') + ']' : '') : '-';
         const hit = point ? document.elementFromPoint(point[0], point[1]) : null;
         const modal = [...document.querySelectorAll('dialog[open], [aria-modal="true"], [role="dialog"]')]
           .filter(el => (el as HTMLElement).offsetParent !== null).length;
         return 'active ' + name(document.activeElement) + (point ? ' hit ' + name(hit) : '') +
-          ' modals ' + modal + ' frames ' + window.frames.length + ' ready ' + document.readyState;
+          ' modals ' + modal + ' len ' + field + ' seen ' + seen;
       }, x === undefined || y === undefined ? null : [x, y]),
       new Promise<string>(resolve => setTimeout(() => resolve('page did not answer within 2s'), 2_000)),
     ]);
