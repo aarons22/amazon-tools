@@ -32,6 +32,17 @@ export function productAsinFrom(value: string) {
 
 const clean = (value: string | null | undefined) => value?.replace(/\s+/g, ' ').trim() || null;
 
+const imageHosts = new Set(['m.media-amazon.com', 'images-na.ssl-images-amazon.com']);
+
+// Full-size URL for an Amazon product image. Size modifiers such as "._AC_UY218_" are removed,
+// so https://m.media-amazon.com/images/I/71abc._AC_UY218_.jpg becomes .../I/71abc.jpg.
+export function productImageUrl(value: string | null | undefined) {
+  const url = value ? URL.parse(value.trim()) : null;
+  if (!url || url.protocol !== 'https:' || !imageHosts.has(url.hostname)) return null;
+  const match = /^\/images\/I\/([A-Za-z0-9+%-]+)(?:\.[^/]*)?\.(jpg|jpeg|png|gif|webp)$/i.exec(url.pathname);
+  return match ? `https://${url.hostname}/images/I/${match[1]}.${match[2].toLowerCase()}` : null;
+}
+
 function money(value: string | null) {
   if (!value) return null;
   try {
@@ -74,6 +85,11 @@ export async function parseUsSearch(page: Page) {
           ratingCount: reviews?.querySelector('a[aria-label$=" ratings"], a[aria-label$=" rating"]')?.getAttribute('aria-label') ?? null,
           bought: Array.from(reviews?.querySelectorAll('span') ?? []).map(text).find(value => /bought in past/.test(value ?? '')) ?? null,
           badge: text(card.querySelector('.a-badge-text')),
+          image: (() => {
+            const image = card.querySelector('img.s-image');
+            const largest = image?.getAttribute('srcset')?.split(',').map(entry => entry.trim().split(/\s+/)[0]).at(-1);
+            return largest || image?.getAttribute('src') || null;
+          })(),
           prime: !!delivery?.querySelector('.a-icon-prime'),
           delivery: delivery
             ? Array.from(delivery.querySelectorAll('[class*="-delivery-message"]')).map(text)
@@ -98,6 +114,7 @@ export async function parseUsSearch(page: Page) {
       asin: card.asin,
       title: card.title,
       url: 'https://www.amazon.com/dp/' + card.asin,
+      imageUrl: productImageUrl(card.image),
       priceMinor: money(card.price),
       listPriceMinor: money(card.listPrice),
       currency: 'USD',
@@ -140,7 +157,38 @@ export async function parseUsProduct(page: Page, asin: string) {
       shipsFrom: after(row, 'Ships from:'),
       soldBy: after(row, 'Sold by:'),
     }));
+    // The gallery is JSON in an inline script; with JavaScript off it is read as text, never run.
+    let gallery: unknown = null;
+    for (const script of Array.from(document.querySelectorAll('script'))) {
+      const source = script.textContent ?? '';
+      const key = source.indexOf("'colorImages'");
+      const start = key < 0 ? -1 : source.indexOf('[', source.indexOf("'initial'", key));
+      if (start < 0) continue;
+      let depth = 0;
+      let inString = false;
+      for (let index = start; index < source.length; index++) {
+        const character = source[index];
+        if (inString) {
+          if (character === '\\') index++;
+          else if (character === '"') inString = false;
+        } else if (character === '"') inString = true;
+        else if (character === '[') depth++;
+        else if (character === ']' && --depth === 0) {
+          try { gallery = JSON.parse(source.slice(start, index + 1)); } catch { gallery = null; }
+          break;
+        }
+      }
+      if (gallery) break;
+    }
+    const landing = document.querySelector('#landingImage, #imgBlkFront');
     return {
+      gallery,
+      landingImages: [landing?.getAttribute('data-old-hires'),
+        ...(() => {
+          try { return Object.keys(JSON.parse(landing?.getAttribute('data-a-dynamic-image') || '{}')); } catch { return []; }
+        })(), landing?.getAttribute('src')],
+      thumbnails: Array.from(document.querySelectorAll('#altImages li.imageThumbnail img, #altImages li.item:not(.videoThumbnail):not(.videoBlockIngress) img'))
+        .map(image => image.getAttribute('src')),
       title: text(document.querySelector('#productTitle')),
       rating: text(document.querySelector('#averageCustomerReviews .a-icon-alt')),
       ratingCount: text(document.querySelector('#acrCustomerReviewText')),
@@ -176,6 +224,7 @@ export async function parseUsProduct(page: Page, asin: string) {
     asin,
     title: raw.title,
     url: 'https://www.amazon.com/dp/' + asin,
+    images: productImages(raw.gallery, raw.landingImages, raw.thumbnails),
     currency: 'USD',
     rating: rating(raw.rating),
     ratingCount: count(raw.ratingCount),
@@ -183,4 +232,27 @@ export async function parseUsProduct(page: Page, asin: string) {
     offers,
     observedAt: new Date().toISOString(),
   };
+}
+
+// Gallery images in page order, main image first. Falls back to the main image and the
+// thumbnail strip when the gallery script is missing.
+function productImages(gallery: unknown, landing: (string | null | undefined)[], thumbnails: (string | null)[]) {
+  const images = new Map<string, { url: string; variant: string | null }>();
+  const add = (value: unknown, variant: unknown) => {
+    const url = productImageUrl(typeof value === 'string' ? value : null);
+    if (url && !images.has(url)) images.set(url, { url, variant: typeof variant === 'string' ? variant : null });
+  };
+  if (Array.isArray(gallery)) {
+    for (const entry of gallery) {
+      if (entry && typeof entry === 'object') {
+        const image = entry as Record<string, unknown>;
+        add(image.hiRes ?? image.large, image.variant);
+      }
+    }
+  }
+  if (!images.size) {
+    for (const value of landing) add(value, 'MAIN');
+    for (const value of thumbnails) add(value, null);
+  }
+  return [...images.values()];
 }

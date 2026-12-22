@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { parseUsProduct, parseUsSearch, productAsinFrom, takeCatalogRead } from '../src/amazon/us-catalog.ts';
+import { parseUsProduct, parseUsSearch, productAsinFrom, productImageUrl, takeCatalogRead } from '../src/amazon/us-catalog.ts';
 import { isUsReadUrl } from '../src/amazon/us-session.ts';
 import { ReadError } from '../src/profile.ts';
 
@@ -14,6 +14,8 @@ const card = ({ asin, title, value = '$10.00', classes = '', label = '', extra =
   asin: string; title: string; value?: string; classes?: string; label?: string; extra?: string; prime?: boolean; list?: string;
 }) => `<div role="listitem" data-asin="${asin}" data-component-type="s-search-result" class="s-result-item s-asin ${classes}">
   ${extra}
+  <div data-cy="image-container"><img class="s-image" src="https://m.media-amazon.com/images/I/${asin}._AC_UY218_.jpg"
+    srcset="https://m.media-amazon.com/images/I/${asin}._AC_UY218_.jpg 1x, https://m.media-amazon.com/images/I/${asin}._AC_UY436_QL65_.jpg 2x"></div>
   <div data-cy="title-recipe"><a><h2 aria-label="${label}${title}"><span>${title}</span></h2></a></div>
   <div data-cy="reviews-block"><span>4.7</span><a aria-label="4.7 out of 5 stars, rating details"><i><span class="a-icon-alt">4.7 out of 5 stars</span></i></a>
     <a aria-label="54,928 ratings"><span>(54.9K)</span></a><div><span>20K+ bought in past month</span></div></div>
@@ -45,7 +47,20 @@ const delivery = (time: string, deliveryPrice: string, condition = '', program =
 const sfsb = (ships: string, sold: string) =>
   `<div><span>Ships from:</span><span>${ships}</span></div><div><span>Sold by:</span><span>${sold}</span></div>`;
 
+const gallery = `<script type="text/javascript">
+  P.when('A').register("ImageBlockATF", function(A){ var data = {
+    'colorImages': { 'initial': [
+      {"hiRes":"https://m.media-amazon.com/images/I/61Main._SL1500_.jpg","large":"https://m.media-amazon.com/images/I/31Main.jpg","variant":"MAIN","note":"a \\"quoted\\" ] value"},
+      {"hiRes":null,"large":"https://m.media-amazon.com/images/I/31Side.jpg","variant":"PT01"},
+      {"hiRes":"https://m.media-amazon.com/images/I/61Main._SL1500_.jpg","variant":"PT02"},
+      {"hiRes":"https://example.org/images/I/Elsewhere.jpg","variant":"PT03"}
+    ]},
+    'colorToAsin': {'initial': {}}
+  }; });
+</script>`;
+
 const productPage = `
+  ${gallery}
   <div id="centerCol"><span id="productTitle"> Example Edge Controller </span>
     <div id="averageCustomerReviews"><span class="a-icon-alt">4.6 out of 5 stars</span></div>
     <span id="acrCustomerReviewText">(8,801)</span></div>
@@ -74,7 +89,7 @@ test('search drops every kind of sponsored card and reads organic results', { ti
     assert.deepEqual(result.results.map(row => row.asin), ['B000000001', 'B000000002']);
     assert.deepEqual(result.results[0], {
       asin: 'B000000001', title: 'Organic controller', url: 'https://www.amazon.com/dp/B000000001',
-      priceMinor: 14999, listPriceMinor: 20999, currency: 'USD', prime: true, rating: 4.7, ratingCount: 54928,
+      imageUrl: 'https://m.media-amazon.com/images/I/B000000001.jpg', priceMinor: 14999, listPriceMinor: 20999, currency: 'USD', prime: true, rating: 4.7, ratingCount: 54928,
       boughtPastMonth: '20K+ bought in past month', badge: 'Overall Pick',
       delivery: ['FREE delivery Tomorrow, Dec 23', 'Or fastest delivery Today 5 PM - 8 PM'],
     });
@@ -97,6 +112,10 @@ test('product page reads each offer and never the delivery location', { timeout:
     assert.doesNotMatch(JSON.stringify(product), /Private Person|Secret City|99999/);
     assert.deepEqual({ ...product, observedAt: undefined }, {
       asin: 'B0BSYFB99D', title: 'Example Edge Controller', url: 'https://www.amazon.com/dp/B0BSYFB99D', currency: 'USD',
+      images: [
+        { url: 'https://m.media-amazon.com/images/I/61Main.jpg', variant: 'MAIN' },
+        { url: 'https://m.media-amazon.com/images/I/31Side.jpg', variant: 'PT01' },
+      ],
       rating: 4.6, ratingCount: 8801, availability: 'Only 2 left in stock.', observedAt: undefined,
       offers: [{
         label: 'Fast local', priceMinor: 19900, listPriceMinor: null, prime: false, availability: 'Only 2 left in stock.',
@@ -111,6 +130,18 @@ test('product page reads each offer and never the delivery location', { timeout:
         ],
       }],
     });
+
+    await page.setContent(productPage.replace(gallery, `<div id="imgTagWrapperId"><img id="landingImage"
+      src="https://m.media-amazon.com/images/I/41Land._AC_SX300_.jpg" data-old-hires="https://m.media-amazon.com/images/I/61Land._AC_SL1500_.jpg"
+      data-a-dynamic-image="not json"></div>
+      <div id="altImages"><ul><li class="a-spacing-small item imageThumbnail"><img src="https://m.media-amazon.com/images/I/41Land._AC_US40_.jpg"></li>
+      <li class="a-spacing-small item imageThumbnail"><img src="https://m.media-amazon.com/images/I/41Back._AC_US40_.jpg"></li>
+      <li class="a-spacing-small item videoThumbnail"><img src="https://m.media-amazon.com/images/I/41Video._AC_US40_.jpg"></li></ul></div>`));
+    assert.deepEqual((await parseUsProduct(page, 'B0BSYFB99D')).images, [
+      { url: 'https://m.media-amazon.com/images/I/61Land.jpg', variant: 'MAIN' },
+      { url: 'https://m.media-amazon.com/images/I/41Land.jpg', variant: 'MAIN' },
+      { url: 'https://m.media-amazon.com/images/I/41Back.jpg', variant: null },
+    ]);
 
     await page.setContent('<div id="buybox"></div>');
     await assert.rejects(parseUsProduct(page, 'B0BSYFB99D'), new ReadError('unexpected_layout'));
@@ -161,4 +192,11 @@ test('catalog navigation allows only search and product pages', () => {
     'https://www.amazon.com/gp/cart/view.html',
     'https://www.amazon.com/sspa/click?spc=x',
   ]) assert(!isUsReadUrl(new URL(url)), url);
+});
+
+test('product image URLs are full size and only from Amazon image hosts', () => {
+  assert.equal(productImageUrl('https://m.media-amazon.com/images/I/71ab+cD-9L._AC_UY218_.jpg'), 'https://m.media-amazon.com/images/I/71ab+cD-9L.jpg');
+  assert.equal(productImageUrl('https://m.media-amazon.com/images/I/61Main.jpg'), 'https://m.media-amazon.com/images/I/61Main.jpg');
+  for (const value of ['http://m.media-amazon.com/images/I/a.jpg', 'https://example.org/images/I/a.jpg',
+    'https://m.media-amazon.com/images/G/01/sprite.png', 'data:image/gif;base64,R0lGOD', null]) assert.equal(productImageUrl(value), null);
 });

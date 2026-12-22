@@ -72,8 +72,8 @@ with Cloudflare Access:
 | `get_order` | Shipments, items, sellers, prices and charge totals for one order. It never returns addresses or card numbers. |
 | `list_transactions` | Payment history in a date window: amounts, status, order numbers and card name, without card digits. |
 | `find_refunds` | Refunds by issue date, optionally filtered by amount. |
-| `search_products` | One page of Amazon search results without sponsored listings: ASIN, title, price, list price, Prime, rating, recent purchases and delivery lines for the account's default address. |
-| `get_product` | One product by ASIN or amazon.com link: title, rating and each buying option with price, stock, ships from, sold by and delivery options. It never returns the delivery address. |
+| `search_products` | One page of Amazon search results without sponsored listings: ASIN, title, image, price, list price, Prime, rating, recent purchases and delivery lines for the account's default address. |
+| `get_product` | One product by ASIN or amazon.com link: title, all product images, rating and each buying option with price, stock, ships from, sold by and delivery options. It never returns the delivery address. |
 
 Results are paginated. To get the next page, pass back `nextCursor` with the same arguments. Cursors expire after 10 minutes.
 

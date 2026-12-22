@@ -205,7 +205,7 @@ export function createServer(lifetime: AbortSignal, setupUrl?: string, profileRo
     }));
 
     server.registerTool('search_products', {
-      description: 'Search Amazon.com products as the signed-in account sees them, so delivery estimates use the account\'s default address. Sponsored results are always left out; sponsoredExcluded counts them. Each result has ASIN, title, price and list price in cents, Prime badge, rating, rating count, recent purchases, badge and the delivery lines Amazon shows. Pass nextCursor with the same arguments for the next page. Searches and product lookups share a limit of 20 pages per account every 10 minutes, so search only as much as the user needs.',
+      description: 'Search Amazon.com products as the signed-in account sees them, so delivery estimates use the account\'s default address. Sponsored results are always left out; sponsoredExcluded counts them. Each result has ASIN, title, full-size image URL, price and list price in cents, Prime badge, rating, rating count, recent purchases, badge and the delivery lines Amazon shows. Pass nextCursor with the same arguments for the next page. Searches and product lookups share a limit of 20 pages per account every 10 minutes, so search only as much as the user needs.',
       annotations,
       inputSchema: z.strictObject({ account, query: z.string().trim().min(1).max(200), cursor }),
     }, (input, { signal }) => respond(async () => {
@@ -224,7 +224,7 @@ export function createServer(lifetime: AbortSignal, setupUrl?: string, profileRo
     }));
 
     server.registerTool('get_product', {
-      description: 'Look up one Amazon.com product by ASIN or amazon.com product link, as the signed-in account sees it. Returns title, rating and each buying option (new, used, fast local delivery) with price in cents, Prime badge, stock message, ships from, sold by and delivery options (time, price, condition, order cutoff). Shares the search limit of 20 pages per account every 10 minutes.',
+      description: 'Look up one Amazon.com product by ASIN or amazon.com product link, as the signed-in account sees it. Returns title, every product image URL (main image first, with Amazon\'s variant tag), rating and each buying option (new, used, fast local delivery) with price in cents, Prime badge, stock message, ships from, sold by and delivery options (time, price, condition, order cutoff). Shares the search limit of 20 pages per account every 10 minutes.',
       annotations,
       inputSchema: z.strictObject({ account, product: z.string().trim().min(10).max(2000) }),
     }, (input, { signal }) => respond(async () => {
