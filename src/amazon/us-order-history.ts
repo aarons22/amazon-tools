@@ -31,7 +31,7 @@ function total(value: string | null) {
     : { amountMinor: null, currency: null };
 }
 
-const asinPattern = /^[A-Z0-9]{10}$/;
+export const asinPattern = /^[A-Z0-9]{10}$/;
 
 export function productAsin(href: string | null) {
   const link = href ? URL.parse(href, amazonOrigin) : null;

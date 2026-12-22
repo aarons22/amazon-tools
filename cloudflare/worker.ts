@@ -151,6 +151,9 @@ export class AmazonContainer extends DurableObject<Env> {
   private async startAndWait() {
     this.ready = false;
     const container = this.ctx.container!;
+    if (container.running && await this.ctx.storage.get<string>('image') !== container.images.base) {
+      await this.replaceOutdated();
+    }
     if (!container.running) {
       container.start({
         image: container.images.base,
@@ -168,6 +171,7 @@ export class AmazonContainer extends DurableObject<Env> {
           PLAYWRIGHT_BROWSERS_PATH: '/opt/playwright',
         },
       });
+      await this.ctx.storage.put('image', container.images.base);
       await this.waitForHealth();
       await this.restore();
     } else {
@@ -175,6 +179,22 @@ export class AmazonContainer extends DurableObject<Env> {
     }
     await container.setInactivityTimeout(15 * 60_000);
     this.ready = true;
+  }
+
+  // A deploy builds a new image, but a running container keeps the old one until it idles out.
+  // Back up its profiles and stop it so the next start uses the deployed image. Keep it running
+  // while a sign-in is in progress or if the backup did not complete, so nothing is lost.
+  private async replaceOutdated() {
+    const container = this.ctx.container!;
+    await this.waitForHealth();
+    if (!await this.idle()) return;
+    if (await this.ctx.storage.get<boolean>('dirty')) {
+      await this.backup();
+      if (await this.ctx.storage.get<boolean>('dirty')) return;
+    }
+    const stopped = container.monitor().catch(() => {});
+    await container.destroy();
+    await stopped;
   }
 
   private async waitForHealth() {

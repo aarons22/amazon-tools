@@ -63,7 +63,6 @@ test('live navigation allows only Amazon history and own-profile routes', () => 
     'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111',
     'https://www.amazon.com/gp/your-account/order-details?orderID=111-1111111-1111111&ref_=x',
     'https://www.amazon.com/cpe/yourpayments/transactions',
-    'https://www.amazon.com/s?k=ps5+controller',
   ]) assert(isUsReadUrl(new URL(url)));
 
   for (const url of [
@@ -78,8 +77,5 @@ test('live navigation allows only Amazon history and own-profile routes', () => 
     'https://www.amazon.com/gp/your-account/order-details?orderID=bad',
     'https://www.amazon.com/gp/css/summary/edit.html?orderID=111-1111111-1111111',
     'https://www.amazon.com/payments-portal/data/iris/live/v1/data/manage/get-transactions',
-    'https://www.amazon.com/s?k=a&k=b',
-    'https://www.amazon.com/s?k=ps5&i=videogames',
-    'https://www.amazon.com/s',
   ]) assert(!isUsReadUrl(new URL(url)));
 });

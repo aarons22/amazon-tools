@@ -72,10 +72,14 @@ with Cloudflare Access:
 | `get_order` | Shipments, items, sellers, prices and charge totals for one order. It never returns addresses or card numbers. |
 | `list_transactions` | Payment history in a date window: amounts, status, order numbers and card name, without card digits. |
 | `find_refunds` | Refunds by issue date, optionally filtered by amount. |
+| `search_products` | One page of Amazon search results without sponsored listings: ASIN, title, price, list price, Prime, rating, recent purchases and delivery lines for the account's default address. |
+| `get_product` | One product by ASIN or amazon.com link: title, rating and each buying option with price, stock, ships from, sold by and delivery options. It never returns the delivery address. |
 
 Results are paginated. To get the next page, pass back `nextCursor` with the same arguments. Cursors expire after 10 minutes.
 
-The server only reads. It visits order history, order details, payment history and your profile in headless Chromium with JavaScript turned off. Its only POST request is the one Amazon's payment-history page uses to load older transactions.
+The server only reads. It visits order history, order details, payment history, your profile, search results and product pages in headless Chromium with JavaScript turned off. Its only POST request is the one Amazon's payment-history page uses to load older transactions.
+
+Search and product pages are the pages Amazon guards most closely against bots. They load in the signed-in session with the server's own `Agent/AmazonAccountMCP` user agent, and each account may load 20 of them every 10 minutes. Past that, or if Amazon shows a robot check, the tool returns an error instead of retrying.
 
 ## Deploy
 
@@ -91,7 +95,10 @@ npx cf deploy --containers-rollout immediate
 ```
 
 Without `--containers-rollout immediate`, Cloudflare starts a new image on about 10% of new
-containers first, so the single container can keep starting on the previous image. Set the
+containers first, so the single container can keep starting on the previous image. A running
+container keeps its image until it stops, so the first request after a deploy backs up the
+profiles, stops it and starts the new image. It waits if a sign-in is in progress or the backup
+fails. Set the
 backup key once with `npx cf workers secrets update`, as `PROFILE_BACKUP_KEY` holding 32
 random bytes in base64 (`openssl rand -base64 32`). Changing or losing the key makes the
 saved profiles unreadable, so everyone signs in again.

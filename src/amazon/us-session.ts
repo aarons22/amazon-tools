@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { devices, type Page, type Route } from 'playwright';
 import { account, ReadError, profileDirectory, withChromeProfile } from '../profile.ts';
-import { parseUsOrderHistory } from './us-order-history.ts';
+import { asinPattern, parseUsOrderHistory } from './us-order-history.ts';
+import { parseUsProduct, parseUsSearch, searchPageLimit } from './us-catalog.ts';
 import { parseUsOrderDetail } from './us-order-detail.ts';
 import { fetchTransactionsAfter, parseTransactionsPage, transactionsPath, type Transaction } from './us-transactions.ts';
 import { orderPattern } from '../profile.ts';
@@ -83,13 +84,20 @@ export async function desktopVerificationPage(page: Page) {
 export function isUsReadUrl(url: URL) {
   return url.origin === origin && !url.username && !url.password &&
     (orderPaths.has(url.pathname) || url.pathname === '/gp/profile' || profilePath.test(url.pathname) ||
-      url.pathname === transactionsPath || isDetailUrl(url) || isSearchUrl(url));
+      url.pathname === transactionsPath || isDetailUrl(url) || isSearchUrl(url) || isProductUrl(url));
 }
 
-// Experimental: the search results page, only with a query and Amazon's own ref tag.
+// The search results page, only with one query, a page number and Amazon's own ref tag.
+function isProductUrl(url: URL) {
+  const asin = /^\/dp\/([A-Z0-9]{10})\/?$/.exec(url.pathname)?.[1];
+  return !!asin && asinPattern.test(asin) && [...url.searchParams.keys()].every(name => name === 'th' || name === 'psc');
+}
+
 function isSearchUrl(url: URL) {
-  return url.pathname === searchPath && url.searchParams.getAll('k').length === 1 &&
-    [...url.searchParams.keys()].every(name => name === 'k' || name === 'ref');
+  const pages = url.searchParams.getAll('page');
+  return url.pathname === searchPath && url.searchParams.getAll('k').length === 1 && pages.length <= 1 &&
+    pages.every(value => /^\d{1,2}$/.test(value) && Number(value) >= 2 && Number(value) <= searchPageLimit) &&
+    [...url.searchParams.keys()].every(name => name === 'k' || name === 'page' || name === 'ref');
 }
 
 function isDetailUrl(url: URL) {
@@ -254,27 +262,17 @@ export async function usRefundsPage(page: Page, refundWindow: Window, amountMino
   };
 }
 
-// Experimental probe: load one signed-in search page with the honest agent user agent and
-// report what Amazon served, so we can tell results apart from a soft block or a captcha.
-export async function usSearchProbe(page: Page, query: string) {
-  await readUsPage(page, searchPath + '?' + new URLSearchParams({ k: query }));
-  const raw = await page.evaluate(() => {
-    const text = (element: Element | null | undefined) =>
-      (element as HTMLElement | null | undefined)?.innerText?.replace(/\s+/g, ' ').trim() || null;
-    const cards = Array.from(document.querySelectorAll('[data-component-type="s-search-result"][data-asin]'));
-    return {
-      title: document.title,
-      resultCount: cards.length,
-      results: cards.slice(0, 5).map(card => ({
-        asin: card.getAttribute('data-asin'),
-        title: text(card.querySelector('h2')),
-        price: text(card.querySelector('.a-price .a-offscreen')),
-        prime: !!card.querySelector('.a-icon-prime, [aria-label*="Prime"]'),
-        delivery: text(card.querySelector('[data-cy="delivery-recipe"]')),
-        sponsored: /\bSponsored\b/.test(text(card) ?? ''),
-      })),
-      bodySample: text(document.body)?.slice(0, 300) ?? null,
-    };
-  });
-  return { url: page.url(), ...raw };
+export async function usSearch(page: Page, query: string, pageNumber: number) {
+  const parameters = new URLSearchParams({ k: query });
+  if (pageNumber > 1) parameters.set('page', String(pageNumber));
+  await readUsPage(page, searchPath + '?' + parameters);
+  const actual = new URL(page.url());
+  if (actual.pathname !== searchPath || actual.searchParams.get('k') !== query) throw new ReadError('unexpected_layout');
+  return parseUsSearch(page);
+}
+
+export async function usProduct(page: Page, asin: string) {
+  if (!asinPattern.test(asin)) throw new ReadError('invalid_product');
+  await readUsPage(page, '/dp/' + asin);
+  return parseUsProduct(page, asin);
 }

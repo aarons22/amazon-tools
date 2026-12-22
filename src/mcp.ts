@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
-import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usSearchProbe, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
+import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usProduct, usSearch, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
+import { productAsinFrom, searchPageLimit, takeCatalogRead } from './amazon/us-catalog.ts';
 import { account as readAccount, aliasPattern, listAccounts, orderPattern, readAs, removeAccount, ReadError, settings } from './profile.ts';
 
 // Production runs in 'us' mode. 'fixture' mode reads the synthetic pages in test/fixture.ts and is only used by tests.
@@ -40,6 +41,9 @@ const hints: Record<string, string> = {
   sign_in_required: 'The Amazon session for this account expired. Ask the user to sign in to the same Amazon account on this connector\'s setup page.',
   unknown_account: 'This alias is not available here. Call list_accounts for the enrolled aliases, or connect a new account as described in this server\'s instructions.',
   account_not_enrolled: 'Ask the user to connect this account on this connector\'s setup page.',
+  rate_limited: 'This connector allows 20 Amazon search or product pages per account every 10 minutes. Tell the user and try again later; do not retry right away.',
+  invalid_product: 'Pass a 10-character ASIN or an amazon.com product link (for example https://www.amazon.com/dp/B0BSYFB99D). Short a.co links are not supported.',
+  access_blocked: 'Amazon showed a robot check or refused the page. Do not retry; tell the user.',
   profile_busy: 'Another read or a setup window is using this account\'s browser profile. Try again once it finishes.',
 };
 
@@ -200,12 +204,33 @@ export function createServer(lifetime: AbortSignal, setupUrl?: string, profileRo
       };
     }));
 
-    server.registerTool('debug_search_probe', {
-      description: 'Experimental diagnostic. Loads one Amazon search results page in the signed-in browser and reports whether Amazon served results, an error page or a captcha, with up to five parsed results. Call it only when the user asks to test product search.',
+    server.registerTool('search_products', {
+      description: 'Search Amazon.com products as the signed-in account sees them, so delivery estimates use the account\'s default address. Sponsored results are always left out; sponsoredExcluded counts them. Each result has ASIN, title, price and list price in cents, Prime badge, rating, rating count, recent purchases, badge and the delivery lines Amazon shows. Pass nextCursor with the same arguments for the next page. Searches and product lookups share a limit of 20 pages per account every 10 minutes, so search only as much as the user needs.',
       annotations,
-      inputSchema: z.strictObject({ account, query: z.string().trim().min(1).max(100) }),
+      inputSchema: z.strictObject({ account, query: z.string().trim().min(1).max(200), cursor }),
     }, (input, { signal }) => respond(async () => {
-      return withUsAccount(input.account, operationSignal(signal), page => usSearchProbe(page, input.query), root);
+      const scope = JSON.stringify([root, 'us-search', input.account, input.query]);
+      const { offset } = position(input.cursor, scope);
+      const pageNumber = offset || 1;
+      takeCatalogRead(input.account);
+      const result = await withUsAccount(input.account, operationSignal(signal), page =>
+        usSearch(page, input.query, pageNumber), root);
+      return {
+        results: result.results,
+        sponsoredExcluded: result.sponsoredExcluded,
+        nextCursor: continuation(scope, result.hasNextPage && pageNumber < searchPageLimit ? pageNumber + 1 : null),
+        coverage: { query: input.query, page: pageNumber, observedAt: new Date().toISOString() },
+      };
+    }));
+
+    server.registerTool('get_product', {
+      description: 'Look up one Amazon.com product by ASIN or amazon.com product link, as the signed-in account sees it. Returns title, rating and each buying option (new, used, fast local delivery) with price in cents, Prime badge, stock message, ships from, sold by and delivery options (time, price, condition, order cutoff). Shares the search limit of 20 pages per account every 10 minutes.',
+      annotations,
+      inputSchema: z.strictObject({ account, product: z.string().trim().min(10).max(2000) }),
+    }, (input, { signal }) => respond(async () => {
+      const asin = productAsinFrom(input.product);
+      takeCatalogRead(input.account);
+      return withUsAccount(input.account, operationSignal(signal), page => usProduct(page, asin), root);
     }));
   } else {
     server.registerTool('get_order', {
