@@ -43,11 +43,9 @@ test('accepts only Access JWTs signed for this application', async () => {
 });
 
 
-test('profile roots are isolated by Access subject and the legacy root requires the configured owner', () => {
+test('profile roots are isolated by Access subject', () => {
   const first = { issuer: valid.iss, subject: valid.sub, email: valid.email };
   const second = { ...first, subject: 'another-person', email: 'other@example.test' };
   assert.notEqual(accessProfileRoot('/profiles', first), accessProfileRoot('/profiles', second));
-  assert.equal(accessProfileRoot('/profiles', first, first.email), '/profiles');
-  assert.notEqual(accessProfileRoot('/profiles', second, first.email), '/profiles');
   assert.notEqual(accessProfileRoot('/profiles', first), '/profiles');
 });

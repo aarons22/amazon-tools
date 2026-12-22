@@ -4,16 +4,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { account, enroll, readAs, saveAccount } from '../src/profile.ts';
 import { fixture, oldOrder, recentOrder, privateMarker } from './fixture.ts';
 
 const december = { from: '2026-12-01', to: '2026-12-31' };
 const autumn = { from: '2026-09-01', to: '2026-12-31' };
 
-test('stdio client reads synthetic orders and refund evidence with account-scoped pagination', { timeout: 90_000 }, async () => {
+test('MCP client reads synthetic orders and refund evidence with account-scoped pagination', { timeout: 90_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'amazon-mcp-'));
   const requests: string[] = [];
   let fault: 'redirect' | 'unavailable' | 'expired' | undefined;
@@ -32,24 +32,30 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
   await once(origin, 'listening');
   const address = origin.address();
   assert(address && typeof address !== 'string');
-  const env = {
+  Object.assign(process.env, {
+    AMAZON_MCP_MODE: 'fixture',
     AMAZON_FIXTURE_HOME: root,
     AMAZON_FIXTURE_ORIGIN: 'http://127.0.0.1:' + address.port,
-  };
-  Object.assign(process.env, env);
+  });
+  const { createServer } = await import('../src/mcp.ts');
+  const lifetime = new AbortController();
   const clients: Client[] = [];
+  const servers: McpServer[] = [];
   const diagnostics: string[] = [];
+  const writeStderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: never[]) => {
+    diagnostics.push(String(chunk));
+    return writeStderr(chunk, ...rest);
+  }) as typeof process.stderr.write;
   const protocolResults: unknown[] = [];
   async function connect() {
     const client = new Client({ name: 'fixture-test', version: '0.1.0' });
+    const server = createServer(lifetime.signal);
     clients.push(client);
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))],
-      env, stderr: 'pipe',
-    });
-    transport.stderr?.on('data', chunk => diagnostics.push(String(chunk)));
-    await client.connect(transport);
+    servers.push(server);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
     return client;
   }
 
@@ -58,7 +64,7 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
     const empty = await client.callTool({ name: 'list_accounts', arguments: {} });
     const result = empty.structuredContent as Record<string, unknown>;
     assert.deepEqual(result.accounts, []);
-    assert.match(String(result.message), /npm run setup -- <alias>/);
+    assert.equal(result.message, 'No accounts are enrolled.');
 
     const signal = AbortSignal.timeout(25_000);
     for (const alias of ['one', 'two']) {
@@ -81,7 +87,7 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
       return result.structuredContent as Record<string, unknown>;
     };
 
-    assert.match(client.getInstructions() ?? '', /npm run setup -- <alias>/);
+    assert.match(client.getInstructions() ?? '', /setup page/);
     assert.match(client.getInstructions() ?? '', /ask which account to use/);
     assert.doesNotMatch(client.getInstructions() ?? '', /AMAZON_MCP_ACCOUNTS/);
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(),
@@ -139,12 +145,15 @@ test('stdio client reads synthetic orders and refund evidence with account-scope
     const expired = await call('get_order', { account: 'one', orderId: oldOrder });
     assert.equal(expired.isError, true);
     assert.match(JSON.stringify(expired), /sign_in_required/);
-    assert.match(JSON.stringify(expired), /same alias/);
+    assert.match(JSON.stringify(expired), /setup page/);
     assert(!JSON.stringify(protocolResults).includes(privateMarker));
     assert(!diagnostics.join('').includes(privateMarker));
     assert(!requests.some(request => /\/(cancel|return\/start)/.test(request)));
   } finally {
+    process.stderr.write = writeStderr;
+    lifetime.abort();
     await Promise.all(clients.map(client => client.close()));
+    await Promise.all(servers.map(server => server.close()));
     origin.close();
     await rm(root, { recursive: true, force: true });
   }

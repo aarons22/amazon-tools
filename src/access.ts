@@ -4,8 +4,7 @@ import { join } from 'node:path';
 
 export type AccessIdentity = { issuer: string; subject: string; email: string };
 
-export function accessProfileRoot(base: string, user: AccessIdentity, legacyOwnerEmail?: string) {
-  if (legacyOwnerEmail && user.email.toLowerCase() === legacyOwnerEmail.toLowerCase()) return base;
+export function accessProfileRoot(base: string, user: AccessIdentity) {
   const key = createHash('sha256').update(JSON.stringify([user.issuer, user.subject])).digest('hex');
   return join(base, '.users', key);
 }

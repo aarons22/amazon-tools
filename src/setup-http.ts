@@ -32,7 +32,7 @@ async function enrollRemote(
       await closeChrome();
       await connectUsProfile(profile, identity, directory, signal, root);
       connected = true;
-    }, false, true, root, viewport);
+    }, false, root, viewport);
   } finally {
     if (!connected) await rm(join(root, profile), { recursive: true, force: true });
   }

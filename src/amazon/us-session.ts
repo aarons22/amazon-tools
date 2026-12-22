@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
 import { devices, type Page, type Route } from 'playwright';
 import { account, ReadError, profileDirectory, withChromeProfile } from '../profile.ts';
 import { parseUsOrderHistory } from './us-order-history.ts';
@@ -13,19 +11,19 @@ const origin = 'https://www.amazon.com';
 const orderPaths = new Set(['/your-orders/orders', '/gp/your-account/order-history']);
 const detailPath = '/gp/your-account/order-details';
 const profilePath = /^\/gp\/profile\/(amzn1\.account\.[A-Za-z0-9]+)\/?$/;
-export const usRoot = process.env.AMAZON_MCP_PROFILE_ROOT ??
-  join(homedir(), 'Library', 'Application Support', 'Amazon Account MCP');
-if (!isAbsolute(usRoot)) throw new Error('invalid_profile_root');
+// The container image sets this to /var/lib/amazon-mcp. There is no default location; the
+// HTTP server and the debug setup refuse to start without an absolute path.
+export const usRoot = process.env.AMAZON_MCP_PROFILE_ROOT ?? '';
 export const agent = 'Agent/AmazonAccountMCP';
 const challenge = 'form[action*="validateCaptcha"], #captchacharacters';
 
 export type SetupViewport = { width: number; height: number; mobile: boolean };
 
 export function withUsSession<T>(
-  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, headless = readOnly, root = usRoot, viewport?: SetupViewport,
+  alias: string, signal: AbortSignal, run: (page: Page, close: () => Promise<void>, directory: string) => Promise<T>, readOnly = false, root = usRoot, viewport?: SetupViewport,
 ) {
   return withChromeProfile(root, alias, signal, {
-    headless,
+    headless: true,
     javaScriptEnabled: !readOnly,
     acceptDownloads: false,
     userAgent: viewport?.mobile ? devices['Pixel 7'].userAgent + ' ' + agent : agent,
@@ -169,7 +167,7 @@ export async function withUsAccount<T>(alias: string, signal: AbortSignal, read:
     if (await usIdentity(page) !== enrolled.identity) throw new ReadError('account_mismatch');
     signal.throwIfAborted();
     return result;
-  }, true, true, root);
+  }, true, root);
 }
 
 export async function usOrdersPage(page: Page, window: Window, year: number, offset: number) {

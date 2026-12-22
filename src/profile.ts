@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { tryLock } from 'fs-native-extensions';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 
@@ -16,10 +15,9 @@ export function settings() {
   if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.href !== origin.origin + '/') {
     throw new ReadError('invalid_fixture_origin');
   }
-  return {
-    origin: origin.origin,
-    root: process.env.AMAZON_FIXTURE_HOME ?? join(homedir(), 'Library', 'Application Support', 'Amazon MCP Fixtures'),
-  };
+  const root = process.env.AMAZON_FIXTURE_HOME ?? '';
+  if (!isAbsolute(root)) throw new ReadError('invalid_fixture_home');
+  return { origin: origin.origin, root };
 }
 
 async function unlockable(path: string) {

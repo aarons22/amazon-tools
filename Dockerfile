@@ -17,4 +17,4 @@ COPY assets ./assets
 
 USER node
 EXPOSE 4318
-CMD ["node", "src/server.ts", "--http"]
+CMD ["node", "src/server.ts"]
