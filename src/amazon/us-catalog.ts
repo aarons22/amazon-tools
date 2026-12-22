@@ -76,7 +76,11 @@ export async function parseUsSearch(page: Page) {
     const cards = Array.from(document.querySelectorAll('[data-component-type="s-search-result"]'));
     return {
       cards: cards.map(card => {
-        const heading = card.querySelector('[data-cy="title-recipe"] h2') ?? card.querySelector('h2');
+        // Some cards put the brand in its own heading before the product title.
+        const headings = Array.from(card.querySelectorAll('[data-cy="title-recipe"] h2'));
+        const heading = headings.find(node => node.hasAttribute('aria-label')) ?? headings.find(node => node.closest('a')) ??
+          headings.at(-1) ?? card.querySelector('h2');
+        const brand = headings.find(node => node !== heading && !node.closest('a'));
         const reviews = card.querySelector('[data-cy="reviews-block"]');
         const price = card.querySelector('[data-cy="price-recipe"]') ?? card;
         const delivery = card.querySelector('[data-cy="delivery-block"]');
@@ -84,8 +88,9 @@ export async function parseUsSearch(page: Page) {
           asin: card.getAttribute('data-asin'),
           sponsored: card.classList.contains('AdHolder') ||
             !!card.querySelector('.puis-sponsored-label-text, .s-sponsored-label-text, [data-component-type="sp-sponsored-result"], a[href*="/sspa/click"]') ||
-            /^Sponsored\b/i.test(heading?.getAttribute('aria-label') ?? ''),
+            Array.from(card.querySelectorAll('h2')).some(node => /^Sponsored\b/i.test(node.getAttribute('aria-label') ?? '')),
           title: text(heading),
+          brand: text(brand),
           price: text(price.querySelector('.a-price:not(.a-text-price) .a-offscreen')),
           listPrice: text(price.querySelector('.a-price.a-text-price .a-offscreen')),
           rating: text(reviews?.querySelector('.a-icon-alt')),
@@ -120,6 +125,7 @@ export async function parseUsSearch(page: Page) {
     results.push({
       asin: card.asin,
       title: card.title,
+      brand: clean(card.brand),
       url: 'https://www.amazon.com/dp/' + card.asin,
       imageUrl: productImageUrl(card.image),
       priceMinor: money(card.price),
@@ -203,7 +209,9 @@ export async function parseUsProduct(page: Page, asin: string) {
         time, priceMinor: free ? 0 : money(clean(option.price)), free,
         condition: clean(option.condition), cutoff: clean(option.cutoff), program: clean(option.program),
       };
-      delivery.set(JSON.stringify(entry), entry);
+      // The same option can appear twice, once with an order-by cutoff. Keep one, with the cutoff.
+      const key = JSON.stringify([entry.time, entry.priceMinor, entry.condition, entry.program]);
+      if (!delivery.get(key)?.cutoff) delivery.set(key, entry);
     }
     return {
       label: clean(offer.label),

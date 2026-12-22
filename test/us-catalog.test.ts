@@ -10,13 +10,13 @@ const price = (value: string, list = '') => `<div data-cy="price-recipe">
   ${list ? `<span class="a-offscreen">List: ${list}</span><span class="a-price a-text-price" data-a-strike="true"><span class="a-offscreen">${list}</span></span>` : ''}
 </div>`;
 
-const card = ({ asin, title, value = '$10.00', classes = '', label = '', extra = '', prime = false, list = '' }: {
-  asin: string; title: string; value?: string; classes?: string; label?: string; extra?: string; prime?: boolean; list?: string;
+const card = ({ asin, title, value = '$10.00', classes = '', label = '', extra = '', prime = false, list = '', brand = '' }: {
+  asin: string; title: string; value?: string; classes?: string; label?: string; extra?: string; prime?: boolean; list?: string; brand?: string;
 }) => `<div role="listitem" data-asin="${asin}" data-component-type="s-search-result" class="s-result-item s-asin ${classes}">
   ${extra}
   <div data-cy="image-container"><img class="s-image" src="https://m.media-amazon.com/images/I/${asin}._AC_UY218_.jpg"
     srcset="https://m.media-amazon.com/images/I/${asin}._AC_UY218_.jpg 1x, https://m.media-amazon.com/images/I/${asin}._AC_UY436_QL65_.jpg 2x"></div>
-  <div data-cy="title-recipe"><a><h2 aria-label="${label}${title}"><span>${title}</span></h2></a></div>
+  <div data-cy="title-recipe">${brand ? `<h2 class="a-size-mini s-line-clamp-1"><span>${brand}</span></h2>` : ''}<a><h2 aria-label="${label}${title}"><span>${title}</span></h2></a></div>
   <div data-cy="reviews-block"><span>4.7</span><a aria-label="4.7 out of 5 stars, rating details"><i><span class="a-icon-alt">4.7 out of 5 stars</span></i></a>
     <a aria-label="54,928 ratings"><span>(54.9K)</span></a><div><span>20K+ bought in past month</span></div></div>
   ${price(value, list)}
@@ -35,15 +35,15 @@ const searchPage = `
   ${card({ asin: 'B000000001', title: 'Organic controller', value: '$149.99', list: '$209.99', prime: true,
     extra: '<span class="a-badge"><span class="a-badge-text">Overall Pick</span></span>' })}
   ${card({ asin: 'B000000001', title: 'Organic controller' })}
-  ${card({ asin: 'B000000002', title: 'Second organic', value: '$1,074.00' })}
+  ${card({ asin: 'B000000002', title: 'Second organic', value: '$1,074.00', brand: 'GuliKit' })}
   <div data-asin="B000000003" class="s-carousel-card"><h2>Carousel item</h2></div>
   <div class="s-pagination-strip"><a class="s-pagination-next" href="/s?k=x&page=2">Next</a></div>`;
 
 const offerRow = (index: number, caption: string, body: string) =>
   `<div data-buying-option-index="${index}"><div class="accordion-caption"><span>${caption}</span></div>${body}</div>`;
-const delivery = (time: string, deliveryPrice: string, condition = '', program = '') =>
+const delivery = (time: string, deliveryPrice: string, condition = '', program = '', cutoff = '') =>
   `<span data-csa-c-delivery-time="${time}" data-csa-c-delivery-price="${deliveryPrice}" data-csa-c-delivery-condition="${condition}"
-    data-csa-c-delivery-cutoff="" data-csa-c-delivery-benefit-program-id="${program}">${deliveryPrice} delivery ${time}</span>`;
+    data-csa-c-delivery-cutoff="${cutoff}" data-csa-c-delivery-benefit-program-id="${program}">${deliveryPrice} delivery ${time}</span>`;
 const sfsb = (ships: string, sold: string) =>
   `<div><span>Ships from:</span><span>${ships}</span></div><div><span>Sold by:</span><span>${sold}</span></div>`;
 
@@ -65,6 +65,7 @@ const productPage = `
   <div id="buybox">
     ${offerRow(0, 'Fast local', `<div id="corePrice_feature_div"><span class="a-price"><span class="a-offscreen">$199.00</span></span></div>
       ${delivery('Arrives in 55 minutes', 'FREE', 'on orders over $25', 'QUICK_COMMERCE_X')}
+      ${delivery('Arrives in 55 minutes', 'FREE', 'on orders over $25', 'QUICK_COMMERCE_X', 'Order within 13 hrs')}
       ${delivery('Arrives in 55 minutes', 'FREE', 'on orders over $25', 'QUICK_COMMERCE_X')}
       <div id="cipInsideDeliveryBlock_feature_div">Deliver to Private Person - Secret City 99999</div>
       <div id="availability"><span class="primary-availability-message">Only 2 left in stock.<script type="a-state">{"isRobot":false}</script></span></div>
@@ -86,12 +87,14 @@ test('search drops every kind of sponsored card and reads organic results', { ti
     assert.equal(result.hasNextPage, true);
     assert.deepEqual(result.results.map(row => row.asin), ['B000000001', 'B000000002']);
     assert.deepEqual(result.results[0], {
-      asin: 'B000000001', title: 'Organic controller', url: 'https://www.amazon.com/dp/B000000001',
+      asin: 'B000000001', title: 'Organic controller', brand: null, url: 'https://www.amazon.com/dp/B000000001',
       imageUrl: 'https://m.media-amazon.com/images/I/B000000001.jpg', priceMinor: 14999, listPriceMinor: 20999, currency: 'USD', prime: true, rating: 4.7, ratingCount: 54928,
       boughtPastMonth: '20K+ bought in past month', badge: 'Overall Pick',
       delivery: ['FREE delivery Tomorrow, Dec 23', 'Or fastest delivery Today 5 PM - 8 PM'],
     });
     assert.equal(result.results[1].priceMinor, 107400);
+    assert.equal(result.results[1].title, 'Second organic');
+    assert.equal(result.results[1].brand, 'GuliKit');
     assert.equal(result.results[1].prime, false);
 
     await page.setContent(searchPage.replace(/<div class="s-pagination-strip">.*<\/div>/, ''));
@@ -118,7 +121,7 @@ test('product page reads each offer and never the delivery location', { timeout:
       offers: [{
         label: 'Fast local', priceMinor: 19900, listPriceMinor: null, prime: false, availability: 'Only 2 left in stock.',
         shipsFrom: 'Local Store', soldBy: 'Local Store',
-        delivery: [{ time: 'Arrives in 55 minutes', priceMinor: 0, free: true, condition: 'on orders over $25', cutoff: null, program: 'QUICK_COMMERCE_X' }],
+        delivery: [{ time: 'Arrives in 55 minutes', priceMinor: 0, free: true, condition: 'on orders over $25', cutoff: 'Order within 13 hrs', program: 'QUICK_COMMERCE_X' }],
       }, {
         label: 'Another way to buy', priceMinor: 19900, listPriceMinor: 21999, prime: true, availability: null,
         shipsFrom: 'Amazon.com', soldBy: 'Amazon.com',

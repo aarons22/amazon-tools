@@ -205,7 +205,7 @@ export function createServer(lifetime: AbortSignal, setupUrl?: string, profileRo
     }));
 
     server.registerTool('search_products', {
-      description: 'Search Amazon.com products as the signed-in account sees them, so delivery estimates use the account\'s default address. Sponsored results are always left out; sponsoredExcluded counts them. Each result has ASIN, title, full-size image URL, price and list price in cents, Prime badge, rating, rating count, recent purchases, badge and the delivery lines Amazon shows. Pass nextCursor with the same arguments for the next page. Searches and product lookups share a limit of 20 pages per account every 10 minutes, so search only as much as the user needs.',
+      description: 'Search Amazon.com products as the signed-in account sees them, so delivery estimates use the account\'s default address. Sponsored results are always left out; sponsoredExcluded counts them. Each result has ASIN, title, brand (when Amazon shows it separately), full-size image URL, price and list price in cents, Prime badge, rating, rating count, recent purchases, badge and the delivery lines Amazon shows. Pass nextCursor with the same arguments for the next page. Searches and product lookups share a limit of 20 pages per account every 10 minutes, so search only as much as the user needs.',
       annotations,
       inputSchema: z.strictObject({ account, query: z.string().trim().min(1).max(200), cursor }),
     }, (input, { signal }) => respond(async () => {
