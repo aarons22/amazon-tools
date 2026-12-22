@@ -10,6 +10,7 @@ import type { Window } from './orders.ts';
 const origin = 'https://www.amazon.com';
 const orderPaths = new Set(['/your-orders/orders', '/gp/your-account/order-history']);
 const detailPath = '/gp/your-account/order-details';
+const searchPath = '/s';
 const profilePath = /^\/gp\/profile\/(amzn1\.account\.[A-Za-z0-9]+)\/?$/;
 // The container image sets this to /var/lib/amazon-mcp. There is no default location; the
 // HTTP server and the debug setup refuse to start without an absolute path.
@@ -82,7 +83,13 @@ export async function desktopVerificationPage(page: Page) {
 export function isUsReadUrl(url: URL) {
   return url.origin === origin && !url.username && !url.password &&
     (orderPaths.has(url.pathname) || url.pathname === '/gp/profile' || profilePath.test(url.pathname) ||
-      url.pathname === transactionsPath || isDetailUrl(url));
+      url.pathname === transactionsPath || isDetailUrl(url) || isSearchUrl(url));
+}
+
+// Experimental: the search results page, only with a query and Amazon's own ref tag.
+function isSearchUrl(url: URL) {
+  return url.pathname === searchPath && url.searchParams.getAll('k').length === 1 &&
+    [...url.searchParams.keys()].every(name => name === 'k' || name === 'ref');
 }
 
 function isDetailUrl(url: URL) {
@@ -245,4 +252,29 @@ export async function usRefundsPage(page: Page, refundWindow: Window, amountMino
       .filter(row => row.isRefund && (amountMinor === undefined || Math.abs(row.amountMinor) === amountMinor))
       .map(({ isRefund: _, ...row }) => row),
   };
+}
+
+// Experimental probe: load one signed-in search page with the honest agent user agent and
+// report what Amazon served, so we can tell results apart from a soft block or a captcha.
+export async function usSearchProbe(page: Page, query: string) {
+  await readUsPage(page, searchPath + '?' + new URLSearchParams({ k: query }));
+  const raw = await page.evaluate(() => {
+    const text = (element: Element | null | undefined) =>
+      (element as HTMLElement | null | undefined)?.innerText?.replace(/\s+/g, ' ').trim() || null;
+    const cards = Array.from(document.querySelectorAll('[data-component-type="s-search-result"][data-asin]'));
+    return {
+      title: document.title,
+      resultCount: cards.length,
+      results: cards.slice(0, 5).map(card => ({
+        asin: card.getAttribute('data-asin'),
+        title: text(card.querySelector('h2')),
+        price: text(card.querySelector('.a-price .a-offscreen')),
+        prime: !!card.querySelector('.a-icon-prime, [aria-label*="Prime"]'),
+        delivery: text(card.querySelector('[data-cy="delivery-recipe"]')),
+        sponsored: /\bSponsored\b/.test(text(card) ?? ''),
+      })),
+      bodySample: text(document.body)?.slice(0, 300) ?? null,
+    };
+  });
+  return { url: page.url(), ...raw };
 }

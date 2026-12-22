@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { date, orderDetail, ordersPage } from './amazon/orders.ts';
-import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
+import { usOrderDetail, usOrdersPage, usRefundsPage, usRoot, usSearchProbe, usTransactionsPage, withUsAccount } from './amazon/us-session.ts';
 import { refundPage } from './amazon/refunds.ts';
 import { account as readAccount, aliasPattern, listAccounts, orderPattern, readAs, removeAccount, ReadError, settings } from './profile.ts';
 
@@ -198,6 +198,14 @@ export function createServer(lifetime: AbortSignal, setupUrl?: string, profileRo
         nextCursor: result.nextKey === null ? null : continuation(scope, 0, undefined, result.nextKey),
         coverage: { refundWindow: input.refundWindow, ...result.coverage, observedAt: new Date().toISOString() },
       };
+    }));
+
+    server.registerTool('debug_search_probe', {
+      description: 'Experimental diagnostic. Loads one Amazon search results page in the signed-in browser and reports whether Amazon served results, an error page or a captcha, with up to five parsed results. Call it only when the user asks to test product search.',
+      annotations,
+      inputSchema: z.strictObject({ account, query: z.string().trim().min(1).max(100) }),
+    }, (input, { signal }) => respond(async () => {
+      return withUsAccount(input.account, operationSignal(signal), page => usSearchProbe(page, input.query), root);
     }));
   } else {
     server.registerTool('get_order', {
