@@ -34,12 +34,13 @@ const clean = (value: string | null | undefined) => value?.replace(/\s+/g, ' ').
 
 const imageHosts = new Set(['m.media-amazon.com', 'images-na.ssl-images-amazon.com']);
 
-// Full-size URL for an Amazon product image. Size modifiers such as "._AC_UY218_" are removed,
-// so https://m.media-amazon.com/images/I/71abc._AC_UY218_.jpg becomes .../I/71abc.jpg.
+// Full-size URL for an Amazon product image. Size modifiers such as "._AC_UY218_" and Amazon's
+// "/images/W/<experiment>" prefix are removed, so .../images/W/X/images/I/71abc._AC_UY218_.jpg
+// becomes https://m.media-amazon.com/images/I/71abc.jpg.
 export function productImageUrl(value: string | null | undefined) {
   const url = value ? URL.parse(value.trim()) : null;
   if (!url || url.protocol !== 'https:' || !imageHosts.has(url.hostname)) return null;
-  const match = /^\/images\/I\/([A-Za-z0-9+%-]+)(?:\.[^/]*)?\.(jpg|jpeg|png|gif|webp)$/i.exec(url.pathname);
+  const match = /^(?:\/images\/W\/[^/]+)?\/images\/I\/([A-Za-z0-9+%-]+)(?:\.[^/]*)?\.(jpg|jpeg|png|gif|webp)$/i.exec(url.pathname);
   return match ? `https://${url.hostname}/images/I/${match[1]}.${match[2].toLowerCase()}` : null;
 }
 
@@ -65,7 +66,13 @@ function count(value: string | null) {
 // Read one search results page. Sponsored cards are dropped and counted, never returned.
 export async function parseUsSearch(page: Page) {
   const raw = await page.evaluate(() => {
-    const text = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, ' ').trim() || null;
+    // Text without inline <script> or <style> content, which Amazon nests in some blocks.
+    const text = (element: Element | null | undefined) => {
+      if (!element) return null;
+      const copy = element.cloneNode(true) as Element;
+      copy.querySelectorAll('script, style, template').forEach(node => node.remove());
+      return copy.textContent?.replace(/\s+/g, ' ').trim() || null;
+    };
     const cards = Array.from(document.querySelectorAll('[data-component-type="s-search-result"]'));
     return {
       cards: cards.map(card => {
@@ -126,14 +133,20 @@ export async function parseUsSearch(page: Page) {
       delivery: card.delivery.map(clean).filter((line): line is string => !!line && !/^Deliver to\b/.test(line)),
     });
   }
-  return { results, sponsoredExcluded: sponsored, hasNextPage: raw.nextHref !== null };
+  return { results, sponsoredExcluded: sponsored, hasNextPage: raw.nextHref !== null};
 }
 
 // Read one product page: title, rating and each buying option in the buy box. The delivery
 // location ("Deliver to <name> - <city> <ZIP>") is never read.
 export async function parseUsProduct(page: Page, asin: string) {
   const raw = await page.evaluate(() => {
-    const text = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, ' ').trim() || null;
+    // Text without inline <script> or <style> content, which Amazon nests in some blocks.
+    const text = (element: Element | null | undefined) => {
+      if (!element) return null;
+      const copy = element.cloneNode(true) as Element;
+      copy.querySelectorAll('script, style, template').forEach(node => node.remove());
+      return copy.textContent?.replace(/\s+/g, ' ').trim() || null;
+    };
     const after = (root: Element, label: string) => {
       const node = Array.from(root.querySelectorAll('span, div')).find(element =>
         element.children.length === 0 && text(element) === label);
@@ -157,38 +170,21 @@ export async function parseUsProduct(page: Page, asin: string) {
       shipsFrom: after(row, 'Ships from:'),
       soldBy: after(row, 'Sold by:'),
     }));
-    // The gallery is JSON in an inline script; with JavaScript off it is read as text, never run.
-    let gallery: unknown = null;
-    for (const script of Array.from(document.querySelectorAll('script'))) {
-      const source = script.textContent ?? '';
-      const key = source.indexOf("'colorImages'");
-      const start = key < 0 ? -1 : source.indexOf('[', source.indexOf("'initial'", key));
-      if (start < 0) continue;
-      let depth = 0;
-      let inString = false;
-      for (let index = start; index < source.length; index++) {
-        const character = source[index];
-        if (inString) {
-          if (character === '\\') index++;
-          else if (character === '"') inString = false;
-        } else if (character === '"') inString = true;
-        else if (character === '[') depth++;
-        else if (character === ']' && --depth === 0) {
-          try { gallery = JSON.parse(source.slice(start, index + 1)); } catch { gallery = null; }
-          break;
-        }
-      }
-      if (gallery) break;
-    }
+    // The gallery is data in an inline script. With JavaScript off it is only read as text, never run.
+    const gallerySource = Array.from(document.querySelectorAll('script'), script => script.textContent ?? '')
+      .map(source => source.indexOf("'colorImages'") < 0 ? null : source.slice(source.indexOf("'colorImages'"), source.indexOf("'colorImages'") + 400_000))
+      .find(Boolean) ?? null;
     const landing = document.querySelector('#landingImage, #imgBlkFront');
     return {
-      gallery,
+      gallerySource,
       landingImages: [landing?.getAttribute('data-old-hires'),
         ...(() => {
           try { return Object.keys(JSON.parse(landing?.getAttribute('data-a-dynamic-image') || '{}')); } catch { return []; }
         })(), landing?.getAttribute('src')],
-      thumbnails: Array.from(document.querySelectorAll('#altImages li.imageThumbnail img, #altImages li.item:not(.videoThumbnail):not(.videoBlockIngress) img'))
-        .map(image => image.getAttribute('src')),
+      thumbnails: Array.from(document.querySelectorAll('#altImages li.imageThumbnail')).map(item => ({
+        src: item.querySelector('img')?.getAttribute('src') ?? null,
+        variant: /\bvariant-([A-Z0-9]+)\b/.exec(item.className)?.[1] ?? null,
+      })),
       title: text(document.querySelector('#productTitle')),
       rating: text(document.querySelector('#averageCustomerReviews .a-icon-alt')),
       ratingCount: text(document.querySelector('#acrCustomerReviewText')),
@@ -224,7 +220,7 @@ export async function parseUsProduct(page: Page, asin: string) {
     asin,
     title: raw.title,
     url: 'https://www.amazon.com/dp/' + asin,
-    images: productImages(raw.gallery, raw.landingImages, raw.thumbnails),
+    images: productImages(galleryImages(raw.gallerySource), raw.landingImages, raw.thumbnails),
     currency: 'USD',
     rating: rating(raw.rating),
     ratingCount: count(raw.ratingCount),
@@ -234,25 +230,78 @@ export async function parseUsProduct(page: Page, asin: string) {
   };
 }
 
+// The array after 'initial' in the image block's colorImages data. Amazon writes it either as a
+// JSON literal or as a JSON string passed to A.$.parseJSON('...') with JavaScript escapes.
+export function galleryImages(source: string | null): unknown[] {
+  if (!source) return [];
+  const initial = source.indexOf("'initial'");
+  if (initial < 0) return [];
+  let rest = source.slice(initial + "'initial'".length).replace(/^\s*:\s*/, '');
+  const wrapped = /^A\.\$\.parseJSON\(\s*'/.exec(rest);
+  if (wrapped) {
+    let literal = '';
+    for (let index = wrapped[0].length; index < rest.length; index++) {
+      const character = rest[index];
+      if (character === '\'') {
+        rest = literal;
+        break;
+      }
+      if (character !== '\\') {
+        literal += character;
+        continue;
+      }
+      const escaped = rest[++index];
+      if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(rest.slice(index + 1, index + 5))) {
+        literal += String.fromCharCode(parseInt(rest.slice(index + 1, index + 5), 16));
+        index += 4;
+      } else {
+        literal += escaped === 'n' ? '\n' : escaped === 't' ? '\t' : escaped;
+      }
+    }
+    if (rest !== literal) return [];
+  }
+  if (!rest.startsWith('[')) return [];
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < rest.length; index++) {
+    const character = rest[index];
+    if (inString) {
+      if (character === '\\') index++;
+      else if (character === '"') inString = false;
+    } else if (character === '"') inString = true;
+    else if (character === '[') depth++;
+    else if (character === ']' && --depth === 0) {
+      try {
+        const parsed: unknown = JSON.parse(rest.slice(0, index + 1));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
 // Gallery images in page order, main image first. Falls back to the main image and the
-// thumbnail strip when the gallery script is missing.
-function productImages(gallery: unknown, landing: (string | null | undefined)[], thumbnails: (string | null)[]) {
+// thumbnail strip when the gallery data is missing.
+function productImages(gallery: unknown[], landing: (string | null | undefined)[], thumbnails: { src: string | null; variant: string | null }[]) {
   const images = new Map<string, { url: string; variant: string | null }>();
   const add = (value: unknown, variant: unknown) => {
     const url = productImageUrl(typeof value === 'string' ? value : null);
     if (url && !images.has(url)) images.set(url, { url, variant: typeof variant === 'string' ? variant : null });
   };
-  if (Array.isArray(gallery)) {
-    for (const entry of gallery) {
-      if (entry && typeof entry === 'object') {
-        const image = entry as Record<string, unknown>;
-        add(image.hiRes ?? image.large, image.variant);
-      }
+  for (const entry of gallery) {
+    if (entry && typeof entry === 'object') {
+      const image = entry as Record<string, unknown>;
+      add(image.hiRes ?? image.large, image.variant);
     }
   }
   if (!images.size) {
-    for (const value of landing) add(value, 'MAIN');
-    for (const value of thumbnails) add(value, null);
+    const main = landing.map(value => productImageUrl(value)).find(Boolean);
+    add(main, 'MAIN');
+    for (const thumbnail of thumbnails) {
+      if (!(main && thumbnail.variant === 'MAIN')) add(thumbnail.src, thumbnail.variant);
+    }
   }
   return [...images.values()];
 }

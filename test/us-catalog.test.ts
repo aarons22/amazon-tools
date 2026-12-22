@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { parseUsProduct, parseUsSearch, productAsinFrom, productImageUrl, takeCatalogRead } from '../src/amazon/us-catalog.ts';
+import { galleryImages, parseUsProduct, parseUsSearch, productAsinFrom, productImageUrl, takeCatalogRead } from '../src/amazon/us-catalog.ts';
 import { isUsReadUrl } from '../src/amazon/us-session.ts';
 import { ReadError } from '../src/profile.ts';
 
@@ -47,14 +47,12 @@ const delivery = (time: string, deliveryPrice: string, condition = '', program =
 const sfsb = (ships: string, sold: string) =>
   `<div><span>Ships from:</span><span>${ships}</span></div><div><span>Sold by:</span><span>${sold}</span></div>`;
 
+// Amazon's real form: a JSON string inside A.$.parseJSON('...'), with \' escapes and /images/W/ URLs.
+const image = (id: string, size = '._SL1500_') => `https://m.media-amazon.com/images/W/MEDIAX_TEST-T4/images/I/${id}${size}.jpg`;
 const gallery = `<script type="text/javascript">
   P.when('A').register("ImageBlockATF", function(A){ var data = {
-    'colorImages': { 'initial': [
-      {"hiRes":"https://m.media-amazon.com/images/I/61Main._SL1500_.jpg","large":"https://m.media-amazon.com/images/I/31Main.jpg","variant":"MAIN","note":"a \\"quoted\\" ] value"},
-      {"hiRes":null,"large":"https://m.media-amazon.com/images/I/31Side.jpg","variant":"PT01"},
-      {"hiRes":"https://m.media-amazon.com/images/I/61Main._SL1500_.jpg","variant":"PT02"},
-      {"hiRes":"https://example.org/images/I/Elsewhere.jpg","variant":"PT03"}
-    ]},
+    'asin' : 'B0BSYFB99D',
+    'colorImages': { 'initial': A.$.parseJSON('[{"hiRes":"${image('61Main')}","large":"${image('31Main', '')}","variant":"MAIN","altText":"Box says \\'DualSense Edge\\' ] [ \\\\"quoted\\\\""},{"hiRes":null,"large":"${image('31Side', '')}","variant":"SIDE"},{"hiRes":"${image('61Main')}","variant":"PT02"},{"hiRes":"https://example.org/images/I/Elsewhere.jpg","variant":"PT03"}]')},
     'colorToAsin': {'initial': {}}
   }; });
 </script>`;
@@ -69,7 +67,7 @@ const productPage = `
       ${delivery('Arrives in 55 minutes', 'FREE', 'on orders over $25', 'QUICK_COMMERCE_X')}
       ${delivery('Arrives in 55 minutes', 'FREE', 'on orders over $25', 'QUICK_COMMERCE_X')}
       <div id="cipInsideDeliveryBlock_feature_div">Deliver to Private Person - Secret City 99999</div>
-      <div id="availability"><span class="primary-availability-message">Only 2 left in stock.</span></div>
+      <div id="availability"><span class="primary-availability-message">Only 2 left in stock.<script type="a-state">{"isRobot":false}</script></span></div>
       ${sfsb('Local Store', 'Local Store')}`)}
     ${offerRow(1, 'Another way to buy', `<div id="corePrice_feature_div"><span class="a-price"><span class="a-offscreen">$199.00</span></span>
       <span class="a-price a-text-price"><span class="a-offscreen">$219.99</span></span></div>
@@ -114,7 +112,7 @@ test('product page reads each offer and never the delivery location', { timeout:
       asin: 'B0BSYFB99D', title: 'Example Edge Controller', url: 'https://www.amazon.com/dp/B0BSYFB99D', currency: 'USD',
       images: [
         { url: 'https://m.media-amazon.com/images/I/61Main.jpg', variant: 'MAIN' },
-        { url: 'https://m.media-amazon.com/images/I/31Side.jpg', variant: 'PT01' },
+        { url: 'https://m.media-amazon.com/images/I/31Side.jpg', variant: 'SIDE' },
       ],
       rating: 4.6, ratingCount: 8801, availability: 'Only 2 left in stock.', observedAt: undefined,
       offers: [{
@@ -134,13 +132,12 @@ test('product page reads each offer and never the delivery location', { timeout:
     await page.setContent(productPage.replace(gallery, `<div id="imgTagWrapperId"><img id="landingImage"
       src="https://m.media-amazon.com/images/I/41Land._AC_SX300_.jpg" data-old-hires="https://m.media-amazon.com/images/I/61Land._AC_SL1500_.jpg"
       data-a-dynamic-image="not json"></div>
-      <div id="altImages"><ul><li class="a-spacing-small item imageThumbnail"><img src="https://m.media-amazon.com/images/I/41Land._AC_US40_.jpg"></li>
-      <li class="a-spacing-small item imageThumbnail"><img src="https://m.media-amazon.com/images/I/41Back._AC_US40_.jpg"></li>
+      <div id="altImages"><ul><li class="a-spacing-small item itemNo0 imageThumbnail variant-MAIN"><img src="${image('31Thumb', '._SX38_SY50_CR,0,0,38,50_')}"></li>
+      <li class="a-spacing-small item itemNo1 imageThumbnail variant-BACK"><img src="${image('41Back', '._SX38_SY50_CR,0,0,38,50_')}"></li>
       <li class="a-spacing-small item videoThumbnail"><img src="https://m.media-amazon.com/images/I/41Video._AC_US40_.jpg"></li></ul></div>`));
     assert.deepEqual((await parseUsProduct(page, 'B0BSYFB99D')).images, [
       { url: 'https://m.media-amazon.com/images/I/61Land.jpg', variant: 'MAIN' },
-      { url: 'https://m.media-amazon.com/images/I/41Land.jpg', variant: 'MAIN' },
-      { url: 'https://m.media-amazon.com/images/I/41Back.jpg', variant: null },
+      { url: 'https://m.media-amazon.com/images/I/41Back.jpg', variant: 'BACK' },
     ]);
 
     await page.setContent('<div id="buybox"></div>');
@@ -194,7 +191,18 @@ test('catalog navigation allows only search and product pages', () => {
   ]) assert(!isUsReadUrl(new URL(url)), url);
 });
 
+test('gallery data is read from a JSON literal or a parseJSON string', () => {
+  assert.deepEqual(galleryImages(`'colorImages': { 'initial': [{"hiRes":"a]b","variant":"MAIN"}]}`), [{ hiRes: 'a]b', variant: 'MAIN' }]);
+  assert.deepEqual(galleryImages(String.raw`'colorImages': { 'initial': A.$.parseJSON('[{"altText":"It\'s é","variant":"MAIN"}]')}`),
+    [{ altText: "It's é", variant: 'MAIN' }]);
+  for (const source of [null, `'colorImages': {}`, `'colorImages': { 'initial': A.$.parseJSON('[{"unterminated`, `'colorImages': { 'initial': [{bad json}]}`]) {
+    assert.deepEqual(galleryImages(source), []);
+  }
+});
+
 test('product image URLs are full size and only from Amazon image hosts', () => {
+  assert.equal(productImageUrl('https://m.media-amazon.com/images/W/BW_MEDIAX_AVIF_1-T4/images/I/614v99L42vL._SL1500_.jpg'), 'https://m.media-amazon.com/images/I/614v99L42vL.jpg');
+  assert.equal(productImageUrl('https://m.media-amazon.com/images/I/614v99L42vL._AC_AIweblab1392912,T4_SF1044,1044_PQ60_.jpg?aicid=detailPage-mediaBlock'), 'https://m.media-amazon.com/images/I/614v99L42vL.jpg');
   assert.equal(productImageUrl('https://m.media-amazon.com/images/I/71ab+cD-9L._AC_UY218_.jpg'), 'https://m.media-amazon.com/images/I/71ab+cD-9L.jpg');
   assert.equal(productImageUrl('https://m.media-amazon.com/images/I/61Main.jpg'), 'https://m.media-amazon.com/images/I/61Main.jpg');
   for (const value of ['http://m.media-amazon.com/images/I/a.jpg', 'https://example.org/images/I/a.jpg',
